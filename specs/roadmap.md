@@ -14,6 +14,7 @@ the items below; milestone numbers are not used.
 - R-22 `validate` replays history with the stage list as of each commit — follow-up of configurable stages; replay currently skips stage membership instead.
 - R-28 Write path through plumbing for local stores (temporary index, `hash-object`, `update-index`, `write-tree`, `commit-tree`, `update-ref <ref> <new> <old>`): about six git processes instead of twelve and no private working copy. Feasible, see ADR-0014; needs its own ADR (publish and recovery code of ADR-0010, signing) — owner decision, trigger: writes measured too slow.
 - R-29 Remaining per-ticket and per-store git calls on reads: `leases` runs one `git log` per claimed ticket (batch it), and the `origin` lookup could merge into one `git config` read (needs `insteadOf` handling) — trigger: measured slowness on a store with many claims.
+- R-33 Private worktree whose registration is gone (folder kept, `.git/worktrees/<id>` deleted): `worktree add` fails with "already exists" — follow-up of the stale-registration heal; trigger: seen in the field.
 - R-23 Windows CI job is configured but unproven on a hosted runner; confirm green, then document the supported git range and CRLF/long-path handling (owner request, Drey list).
 
 Each has a trigger; without it nothing is built. See "Deliberately deferred" in docs/CONCEPT.md.

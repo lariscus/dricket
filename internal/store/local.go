@@ -62,15 +62,52 @@ func (s *Store) initLocal(ctx context.Context) error {
 	if _, err := runGitEnv(ctx, s.localDir, s.opts, "rev-parse", "--verify", ref+"^{commit}"); err == nil {
 		base = ref
 	}
-	if _, err := runGitEnv(ctx, s.localDir, s.opts,
-		"-c", "core.hooksPath="+s.hooksPath,
-		"worktree", "add", "--quiet", "--detach", s.dir, base); err != nil {
-		return fmt.Errorf("store: add local worktree: %w", err)
+	if err := s.addLocalWorktree(ctx, base); err != nil {
+		return err
 	}
 	if base == "HEAD" {
 		return s.resetLocalEmpty(ctx)
 	}
 	return nil
+}
+
+// addLocalWorktree registers the private worktree in the source repository.
+// If its folder was deleted while the registration stayed, git refuses the
+// add; then only this store's own stale registration is removed and the add
+// is tried once more. A locked registration, or any other failure, is
+// returned with git's message.
+func (s *Store) addLocalWorktree(ctx context.Context, base string) error {
+	add := func() (string, error) {
+		return runGitEnv(ctx, s.localDir, s.opts,
+			"-c", "core.hooksPath="+s.hooksPath,
+			"worktree", "add", "--quiet", "--detach", s.dir, base)
+	}
+	out, err := add()
+	if err != nil && strings.Contains(out, "missing but already registered worktree") {
+		// git counts an empty folder as missing; os.Remove deletes only an
+		// empty one, so a folder with content is never touched here.
+		if rmErr := os.Remove(s.dir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("store: clear stale local worktree folder: %w", rmErr)
+		}
+		if rmOut, rmErr := runGitEnv(ctx, s.localDir, s.opts, "worktree", "remove", s.dir); rmErr != nil {
+			return fmt.Errorf("store: clear stale local worktree registration: %s: %w", gitMessage(rmOut), rmErr)
+		}
+		out, err = add()
+	}
+	if err != nil {
+		return fmt.Errorf("store: add local worktree: %s: %w", gitMessage(out), err)
+	}
+	return nil
+}
+
+// gitMessage is git's output on one line, long enough to keep the full
+// message with a deep Windows path (firstLine stops at 200 characters).
+func gitMessage(out string) string {
+	msg := strings.Join(lines(out), "; ")
+	if len(msg) > 1000 {
+		msg = msg[:1000]
+	}
+	return msg
 }
 
 func (s *Store) refreshLocal(ctx context.Context) error {
