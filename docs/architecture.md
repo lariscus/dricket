@@ -65,6 +65,7 @@ local or remote store holds ticket files and the protected configuration.
 ```mermaid
 flowchart TB
   CLI[cmd/dk: commands, flags, output] --> Svc[internal/service: use cases]
+  Svc --> Lock[internal/lock: document locks]
   Svc --> Model[internal/ticket: model, structural transitions]
   Svc --> FM[internal/frontmatter: parser, lint]
   Svc --> Store[internal/store: git subprocess, retry, private store and user workspace]
@@ -76,11 +77,12 @@ flowchart TB
 | Component | Responsibility | Owns (path) |
 |---|---|---|
 | CLI | Parse arguments, print data and messages, map errors to exit codes | `cmd/dk/` |
-| service | One function per use case (claim, sync-backed commit, release, extend, ...) | `internal/service/` |
+| service | One function per use case (claim, sync-backed commit, release, extend, ...), documents and their locks | `internal/service/` |
+| lock | File format of document locks, what they cover, who may take one | `internal/lock/` |
 | ticket | Ticket model and structural transition invariants | `internal/ticket/` |
 | config | dricket.toml: lease limits, admins, quota, command policies | `internal/config/` |
 | frontmatter | Strict parser for the flat front matter, lint | `internal/frontmatter/` |
-| store | Git subprocess, CAS loop, private store (created by the first write), direct reads and safe user workspace | `internal/store/` |
+| store | Git subprocess, CAS loop, private store (created by the first write), direct reads, safe user workspace, documents published from a checkout | `internal/store/` |
 | trace | Opt-in recorder of steps and git processes behind `--trace` | `internal/trace/` |
 | validate | Structural and path rules over snapshots and commit diffs | `internal/validate/` |
 | profile | Git identity and credential source per profile | `internal/profile/` |
@@ -144,7 +146,26 @@ precondition re-reads the fresh ticket on every attempt, checks who may write
 above: after the exact-base and owner checks pass, it clears the claim fields
 and applies the release transition policy in the same commit.
 
-### 6.4 Read
+### 6.4 Publish documents
+
+```mermaid
+sequenceDiagram
+  participant U as User checkout
+  participant D as dk doc publish
+  participant R as Git remote
+  D->>R: fetch the branch
+  D->>U: read HEAD and the working tree (throwaway index)
+  D->>D: no foreign lock, no file changed on both sides
+  D->>U: note what the text includes, build the commit on the fetched head
+  D->>R: fast-forward push
+  R-->>D: accepted, or rejected: start again from the fetch
+  D->>U: prepare the index, merge --ff-only, unpublished text stays
+```
+
+`doc lock`, `extend` and `release` use the same loop with one lock file as the
+change (ADR-0015).
+
+### 6.5 Read
 
 ```mermaid
 sequenceDiagram
@@ -234,6 +255,7 @@ Index only; details in `docs/adr/`.
 | [0012](adr/0012-one-step-change-under-a-short-claim.md) | One-step change under a short claim | accepted |
 | [0013](adr/0013-strict-write-surface.md) | Strict write surface — put --claim and commit --release | accepted |
 | [0014](adr/0014-trace-and-private-copy-free-reads.md) | Call trace and reads without the private working copy | accepted |
+| [0015](adr/0015-documents-and-their-locks.md) | Documents in an ordinary checkout, and their locks | accepted |
 
 ## 10. Quality requirements
 

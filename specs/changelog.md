@@ -58,8 +58,23 @@ top-level CHANGELOG.md and are written at release time from this file.
 - Windows long paths and a valid default config with custom stages (R-30,
   R-31, owner requests; Drey R-27): git calls carry `core.longpaths=true`;
   `dk init` no longer writes `[transitions.agent]` — handed over 2026-11-05
+- Documents and their locks (R-32, owner request): `dk doc lock, extend,
+  release, publish, sync, resolve`; ADR-0015 — handed over 2026-12-31
 
 ## Shipped
+
+### R-32 Documents in an ordinary checkout, and their locks (2026-12-31)
+
+`dk doc` publishes what a user changed in their own checkout and locks
+documents, a single one or a folder with everything below it. Nothing about
+tickets changed. A lock is a file `<name>.dklock`; publishing compares every
+file with the version the user started from, so an expired lock never costs
+text. An open conflict stops new versions from coming in until the user
+decided. `--unique <field>` refuses a number that somebody else just took.
+Tests: format and reach of locks; publish and sync beside unpublished text;
+conflict, resolve and a version that changed again; death after the push;
+folder move with a lock in it; line ends; own commits; server gone; three
+people at once for locks and texts; the command line.
 
 ### Repository move to the lariscus organization (2026-11-11)
 Module path, imports and links moved from `github.com/HenrikPuls/dricket`
