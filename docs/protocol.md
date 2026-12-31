@@ -531,6 +531,50 @@ All three guards are configured in dricket.toml (see Configuration).
   field, search reads the text). `-p` restricts the prefix. Exit 1 when
   nothing matches, like grep.
 
+## Documents
+
+`dk doc` publishes documents from an ordinary checkout and locks them
+(ADR-0015). It uses the checkout's `origin` and current branch, not the ticket
+store; `--store` has no effect.
+
+A lock lies beside what it protects. The lock of `a/seat-hold.md` is
+`a/seat-hold.dklock`; it covers every file `a/seat-hold.*`, with `below: true`
+also everything under `a/seat-hold/`.
+
+```text
+owner: mara@quay-3
+name: Mara Lind
+taken_at: 2026-12-31T14:30:00Z
+until: 2026-12-31T15:30:00Z
+below: false
+```
+
+Readers ignore unknown keys. A file that lacks one of these or does not parse
+protects nothing. A lock keeps others out until 20 minutes after `until`; then
+anybody may take it over, and the next `doc lock` of anybody removes it.
+
+| Command | Exit codes besides 0, 2 and 15 |
+|---|---|
+| `doc lock <file> [--below] [--for 1h]` | 11 somebody holds it, one above it, or with `--below` one under it |
+| `doc extend <file> [--for 1h]` | 13 it was taken over or is gone |
+| `doc release <file>` | 11 it is somebody else's |
+| `doc publish [paths] -m "..." [--unique <field>]` | 11 a file is locked by somebody else, 12 a file changed on both sides, a `<field>` value is taken, or own commits are not pushed |
+| `doc sync` | none: conflicts are data |
+| `doc resolve <file> --published <id>` | 12 it changed again since |
+
+A lock lasts up to 72 hours. `lock` on one's own lock extends it.
+
+`sync` and `publish` report, with `--json`, `commit` (published head),
+`current` (the checkout has it), `reason`, `changed`, `conflicts` (`path`,
+`base`, `published`: Git blob ids in the checkout's repository, empty where the
+file does not exist), `unpublished_commits` and `locks` (`path`, `owner`,
+`name`, `taken_at`, `until`, `below`, `mine`, `live`). While there is a
+conflict nothing comes in. `git cat-file -p <id>` gives the other version;
+after the user has decided, `resolve` names the version they saw.
+
+`--unique id` refuses a new document whose front matter has an `id` that
+another published document under the same paths has already.
+
 ## Environment
 
 - `DK_STORE`: the store as `remote[#branch]`; `--store` overrides

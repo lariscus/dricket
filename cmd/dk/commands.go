@@ -20,6 +20,7 @@ var serviceCmds = []command{
 	{name: "add", usage: "add [options]", group: "Work", synopsis: "create a ticket", flags: newAddFlagSet, run: runAdd},
 	{name: "claim", usage: "claim <id> [options]", group: "Work", synopsis: "take a ticket", flags: newClaimFlagSet, run: runClaim},
 	{name: "sync", usage: "sync", group: "Work", synopsis: "fast-forward a clean ticket checkout", run: runSync},
+	{name: "doc", usage: docUsage, group: "Work", synopsis: "lock and publish documents of an ordinary checkout", flags: newDocFlagSet, run: runDoc},
 	{name: "restore", usage: "restore <path>", group: "Work", synopsis: "discard local changes to one path", run: runRestore},
 	{name: "commit", usage: "commit <id> [options]", group: "Work", synopsis: "validate and publish an edited ticket", flags: newCommitFlagSet, run: runCommit},
 	{name: "release", usage: "release <id> [options]", group: "Work", synopsis: "publish and free a ticket", flags: newReleaseFlagSet, run: runRelease},
