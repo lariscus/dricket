@@ -535,7 +535,9 @@ All three guards are configured in dricket.toml (see Configuration).
 
 `dk doc` publishes documents from an ordinary checkout and locks them
 (ADR-0015). It uses the checkout's `origin` and current branch, not the ticket
-store; `--store` has no effect.
+store; `--store` has no effect. Without a remote named `origin`, `publish` is a
+commit in the repository and locks are refused. A branch the server does not
+have yet is created by the first publication.
 
 A lock lies beside what it protects. The lock of `a/seat-hold.md` is
 `a/seat-hold.dklock`; it covers every file `a/seat-hold.*`, with `below: true`

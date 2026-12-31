@@ -28,6 +28,7 @@ type Documents struct {
 	ws      *Workspace
 	gitDir  string
 	branch  string
+	alone   bool // no remote: a commit in this repository is all there is
 	opts    Options
 	release func()
 }
@@ -62,10 +63,7 @@ func OpenDocuments(ctx context.Context, dir string) (*Documents, error) {
 	if err != nil {
 		return nil, err
 	}
-	if remote == ws.dir {
-		return nil, errors.New("this repository has no remote named origin")
-	}
-	d := &Documents{ws: ws, branch: branch}
+	d := &Documents{ws: ws, branch: branch, alone: remote == ws.dir}
 	d.opts.fillDefaults()
 	out, err := d.git(ctx, nil, "", "rev-parse", "--absolute-git-dir")
 	if err != nil {
@@ -92,8 +90,8 @@ func OpenDocuments(ctx context.Context, dir string) (*Documents, error) {
 // Close lets the next process in.
 func (d *Documents) Close() { d.release() }
 
-// Dir is the root of the checkout.
-func (d *Documents) Dir() string { return d.ws.dir }
+// Alone reports that the repository has no remote named origin.
+func (d *Documents) Alone() bool { return d.alone }
 
 // git runs one command in the checkout with the user's own configuration.
 // Paths are taken literally, never as patterns.
@@ -112,12 +110,26 @@ func (d *Documents) git(ctx context.Context, env []string, stdin string, args ..
 
 func (d *Documents) tracking() string { return "refs/remotes/origin/" + d.branch }
 
+// fetch updates the tracking branch. A branch the server does not have yet is
+// no error: the first publication creates it.
 func (d *Documents) fetch(ctx context.Context) error {
+	if d.alone {
+		return nil
+	}
 	_, err := d.git(ctx, nil, "", "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+d.branch+":"+d.tracking())
 	if err != nil && strings.Contains(err.Error(), "couldn't find remote ref") {
-		return fmt.Errorf("branch %s is not on the server yet; push it once with git: %w", d.branch, ErrNoBranch)
+		_, err = d.git(ctx, nil, "", "update-ref", "-d", d.tracking())
 	}
 	return err
+}
+
+// commitOf resolves a ref; "" when it does not exist.
+func (d *Documents) commitOf(ctx context.Context, ref string) string {
+	out, err := d.git(ctx, nil, "", "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 // Look fetches and reads all three sides. The commit is read before the
@@ -127,18 +139,25 @@ func (d *Documents) Look(ctx context.Context) (*State, error) {
 	if err := d.fetch(ctx); err != nil {
 		return nil, &WriteError{Outcome: PushFailed, Err: err}
 	}
-	out, err := d.git(ctx, nil, "", "rev-parse", "HEAD", d.tracking())
-	if err != nil {
-		return nil, errors.New("this checkout has no commit yet; pull once with git")
+	st := &State{Commit: d.commitOf(ctx, "HEAD"), settled: d.loadSettled()}
+	st.Head = st.Commit
+	if !d.alone {
+		st.Head = d.commitOf(ctx, d.tracking())
 	}
-	ids := lines(out)
-	st := &State{Commit: ids[0], Head: ids[1], settled: d.loadSettled()}
-	if out, err = d.git(ctx, nil, "", "rev-list", "--count", st.Head+".."+st.Commit); err != nil {
-		return nil, err
+	if st.Commit != "" {
+		args := []string{"rev-list", "--count", st.Commit}
+		if st.Head != "" {
+			args = append(args, "^"+st.Head)
+		}
+		out, err := d.git(ctx, nil, "", args...)
+		if err != nil {
+			return nil, err
+		}
+		if st.Unpublished, err = strconv.Atoi(strings.TrimSpace(out)); err != nil {
+			return nil, err
+		}
 	}
-	if st.Unpublished, err = strconv.Atoi(strings.TrimSpace(out)); err != nil {
-		return nil, err
-	}
+	var err error
 	if st.Base, err = d.tree(ctx, st.Commit); err != nil {
 		return nil, err
 	}
@@ -152,11 +171,14 @@ func (d *Documents) Look(ctx context.Context) (*State, error) {
 }
 
 func (d *Documents) tree(ctx context.Context, commit string) (Files, error) {
+	files := Files{}
+	if commit == "" {
+		return files, nil
+	}
 	out, err := d.git(ctx, nil, "", "ls-tree", "-r", "-z", commit)
 	if err != nil {
 		return nil, err
 	}
-	files := Files{}
 	for _, rec := range strings.Split(out, "\x00") {
 		meta, path, ok := strings.Cut(rec, "\t")
 		if f := strings.Fields(meta); ok && len(f) == 3 && f[1] == "blob" { // mode type id
@@ -321,6 +343,9 @@ func (d *Documents) Commit(ctx context.Context, message string, own bool, build 
 		if err != nil {
 			return "", err
 		}
+		if d.alone {
+			return commit, d.adopt(ctx, st, commit, edits)
+		}
 		before := st.settled
 		if own {
 			// Written before the push: if this process dies right after it, the
@@ -367,6 +392,24 @@ func (d *Documents) Commit(ctx context.Context, message string, own bool, build 
 	}
 }
 
+// adopt makes a commit of a repository without a remote the current one. The
+// index goes first: if this stops in between, the texts are merely staged.
+func (d *Documents) adopt(ctx context.Context, st *State, commit string, edits []Edit) error {
+	var info strings.Builder
+	for _, e := range edits {
+		info.WriteString(indexLine(e.Path, e.Version, commit))
+	}
+	if _, err := d.git(ctx, nil, info.String(), "update-index", "-z", "--index-info"); err != nil {
+		return err
+	}
+	old := st.Commit
+	if old == "" {
+		old = strings.Repeat("0", len(commit))
+	}
+	_, err := d.git(ctx, nil, "", "update-ref", "-m", "dricket: publish", "HEAD", commit, old)
+	return err
+}
+
 // prepare writes a commit with the edits on top of head. Nothing points to it
 // until the push.
 func (d *Documents) prepare(ctx context.Context, head, message string, edits []Edit) (string, error) {
@@ -375,8 +418,12 @@ func (d *Documents) prepare(ctx context.Context, head, message string, edits []E
 		return "", err
 	}
 	defer drop()
-	if _, err := d.git(ctx, env, "", "read-tree", head); err != nil {
-		return "", err
+	args := []string{"commit-tree", "-m", message}
+	if head != "" {
+		if _, err := d.git(ctx, env, "", "read-tree", head); err != nil {
+			return "", err
+		}
+		args = append(args, "-p", head)
 	}
 	// Deletions first: a file may take the place of a folder.
 	sort.SliceStable(edits, func(i, j int) bool { return edits[i].deletes() && !edits[j].deletes() })
@@ -401,7 +448,7 @@ func (d *Documents) prepare(ctx context.Context, head, message string, edits []E
 	if err != nil {
 		return "", err
 	}
-	commit, err := d.git(ctx, nil, "", "commit-tree", strings.TrimSpace(tree), "-p", head, "-m", message)
+	commit, err := d.git(ctx, nil, "", append(args, strings.TrimSpace(tree))...)
 	return strings.TrimSpace(commit), err
 }
 

@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -40,9 +39,6 @@ func TestDocCommandsInACheckout(t *testing.T) {
 	write("one\n")
 	t.Setenv("DK_OWNER", "mara@quay-3")
 	t.Chdir(sub)
-	if code, _, msg := runForTest(t, "doc", "sync"); code == 0 || !strings.Contains(msg, "not on the server yet") {
-		t.Fatalf("empty server: %d, %q", code, msg)
-	}
 	git(dir, "add", "-A")
 	git(dir, "commit", "--quiet", "-m", "start")
 	git(dir, "push", "--quiet", "origin", "main")

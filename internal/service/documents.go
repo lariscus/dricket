@@ -128,6 +128,9 @@ func find(locks []lock.Lock, target string) (lock.Lock, bool) {
 // Lock takes the lock on a target, or extends the caller's own. It also
 // clears away locks that anybody could take over.
 func (d *Documents) Lock(ctx context.Context, target string, below bool, lease time.Duration) (DocLock, error) {
+	if d.Docs.Alone() {
+		return DocLock{}, errf(KindInvalid, "this repository has no remote named origin, so there is nobody to lock against")
+	}
 	until, err := d.until(lease)
 	if err != nil {
 		return DocLock{}, err
@@ -222,6 +225,7 @@ func within(p string, folders []string) bool {
 // folders as one commit, all or nothing, then brings in what others
 // published. No lock is needed, but nobody else may hold one. unique names a
 // front matter field that no two documents there may share, "" for none.
+// Without a remote it is a commit in the repository.
 func (d *Documents) Publish(ctx context.Context, message, unique string, folders []string) (PublishResult, error) {
 	res := PublishResult{Paths: []string{}}
 	var err error

@@ -395,6 +395,63 @@ func TestDocumentsWithWindowsLineEnds(t *testing.T) {
 	}
 }
 
+// Two people start with an empty repository on the server.
+func TestDocumentsFirstPublication(t *testing.T) {
+	root := t.TempDir()
+	docGit(t, root, "init", "--quiet", "--bare", "--initial-branch=main", "remote.git")
+	var team []*person
+	for _, name := range []string{"mara", "jon"} {
+		p := &person{t: t, name: name, dir: filepath.Join(root, name), now: time.Now()}
+		docGit(t, root, "clone", "--quiet", "remote.git", name)
+		docGit(t, p.dir, "symbolic-ref", "HEAD", "refs/heads/main")
+		docGit(t, p.dir, "config", "user.name", name)
+		docGit(t, p.dir, "config", "user.email", name+"@example.invalid")
+		team = append(team, p)
+	}
+	mara, jon := team[0], team[1]
+	if st := mara.sync(); !st.Current {
+		t.Fatalf("nothing anywhere: %+v", st)
+	}
+	mara.write(docHold, "mara\n")
+	jon.write(docOther, "jon\n")
+	jon.write(docHold, "jon\n")
+	_, err := mara.publish("")
+	mara.must(err)
+	mara.clean()
+	if st := jon.sync(); st.Current || len(st.Conflicts) != 1 || jon.read(docHold) != "jon\n" {
+		t.Fatalf("jon: %+v", st)
+	}
+	jon.write(docHold, "mara\n")
+	res, err := jon.publish("")
+	jon.must(err)
+	if !res.Current {
+		t.Fatalf("jon: %+v", res)
+	}
+	jon.clean()
+}
+
+func TestDocumentsAlone(t *testing.T) {
+	root := t.TempDir()
+	docGit(t, root, "init", "--quiet", "--initial-branch=main", "mara")
+	mara := &person{t: t, name: "mara", dir: filepath.Join(root, "mara"), now: time.Now()}
+	docGit(t, mara.dir, "config", "user.name", "mara")
+	docGit(t, mara.dir, "config", "user.email", "mara@example.invalid")
+	mara.write(docHold, "one\n")
+	mara.write(docOther, "other\n")
+	_, err := mara.publish("")
+	mara.must(err)
+	mara.clean()
+	mara.write(docHold, "two\n")
+	mara.remove(docOther)
+	res, err := mara.publish("")
+	mara.must(err)
+	mara.clean()
+	if got := docGit(t, mara.dir, "log", "--format=%s", "--name-status"); !res.Current || !strings.Contains(got, "M\t"+docHold) || !strings.Contains(got, "D\t"+docOther) {
+		t.Fatalf("%+v\n%s", res, got)
+	}
+	mara.refused(mara.lock(docHold, false), KindInvalid)
+}
+
 // Several people at once: a lock has one owner, a branch and a child of it
 // never both, and every published text is there in the end.
 func TestDocumentsAtTheSameTime(t *testing.T) {
