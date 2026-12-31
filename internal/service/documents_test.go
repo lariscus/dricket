@@ -157,14 +157,14 @@ func TestDocumentsPublishAndSync(t *testing.T) {
 	team := docsTeam(t, "mara", "jon")
 	mara, jon := team[0], team[1]
 	mara.write(docHold, "mara\n")
-	mara.write("a/new folder/ümläut *.md", "new\n")
+	mara.write("a/new folder/ümläut [x].md", "new\n")
 	mara.remove(docOther)
 	docGit(t, mara.dir, "add", "a/seat-hold.md") // what she staged herself does not matter
 	jon.write("a/seats.md", "jon, not published\n")
 
 	res, err := mara.publish("")
 	mara.must(err)
-	if want := []string{"a/new folder/ümläut *.md", docOther, docHold}; !reflect.DeepEqual(res.Paths, want) || !res.Current {
+	if want := []string{"a/new folder/ümläut [x].md", docOther, docHold}; !reflect.DeepEqual(res.Paths, want) || !res.Current {
 		t.Fatalf("published %+v", res)
 	}
 	mara.clean()
@@ -173,7 +173,7 @@ func TestDocumentsPublishAndSync(t *testing.T) {
 	if !st.Current || !reflect.DeepEqual(st.Changed, []string{"a/seats.md"}) {
 		t.Fatalf("jon: %+v", st)
 	}
-	if jon.read(docHold) != "mara\n" || jon.read(docOther) != "(none)" || jon.read("a/new folder/ümläut *.md") != "new\n" || jon.read("a/seats.md") != "jon, not published\n" {
+	if jon.read(docHold) != "mara\n" || jon.read(docOther) != "(none)" || jon.read("a/new folder/ümläut [x].md") != "new\n" || jon.read("a/seats.md") != "jon, not published\n" {
 		t.Fatal("jon does not have what mara published beside his own text")
 	}
 	if res, err = mara.publish(""); err != nil || res.Published != "" {
