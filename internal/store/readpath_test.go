@@ -209,8 +209,8 @@ func TestInspectRootWithProbeSkipsProcesses(t *testing.T) {
 	if n := gitProcesses(t); n != 4 {
 		t.Errorf("walk from %d levels deep started %d git processes; want 4", 3, n)
 	}
-	if top, ok := probe.root(dir); !ok || !samePath(top, dir) {
-		t.Errorf("probe forgot the root: %q %v", top, ok)
+	if known, ok := probe.root(dir); !ok || !samePath(known.top, dir) || !samePath(known.common, filepath.Join(dir, ".git")) {
+		t.Errorf("probe forgot the root: %+v %v", known, ok)
 	}
 	// Open then asks git nothing about the repository.
 	before := gitProcesses(t)

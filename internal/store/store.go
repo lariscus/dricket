@@ -92,6 +92,7 @@ type Store struct {
 	opts            Options
 	dir             string
 	localDir        string // non-bare local repository root; empty = push CAS
+	localCommon     string // its common Git directory (shared by all worktrees)
 	headRev         string // immutable read revision for this attempt
 	baseSHA         string // expected old local head for the current attempt
 	hooksPath       string // fixed empty hook path for local shared worktrees
@@ -135,11 +136,12 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	dir := filepath.Join(opts.DataDir, slug(opts.Remote)+"-"+opts.branch()+"-"+slug(opts.Profile.OwnerID))
 
 	s := &Store{opts: opts, dir: dir, headRev: "FETCH_HEAD", gitAt: runGitEnv, sleep: time.Sleep}
-	if localDir, ok := localWorkingRepository(ctx, opts.Probe, opts.Remote); ok {
+	if localDir, common, ok := localWorkingRepository(ctx, opts.Probe, opts.Remote); ok {
 		// A local store is read straight from the repository; the private
 		// worktree is created by the first write (ensurePrivate), so a read
 		// never touches it (ADR-0014).
 		s.localDir = localDir
+		s.localCommon = common
 		s.headRev = "HEAD"
 	} else if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("store: working copy dir: %w", err)

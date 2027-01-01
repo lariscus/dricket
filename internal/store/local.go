@@ -16,42 +16,41 @@ import (
 	"strings"
 )
 
-func localWorkingRepository(ctx context.Context, probe *Probe, remote string) (string, bool) {
+// localWorkingRepository returns the root and the common Git directory of a
+// non-bare repository on this machine; ok is false for everything else.
+func localWorkingRepository(ctx context.Context, probe *Probe, remote string) (root, common string, ok bool) {
 	if strings.Contains(remote, "://") || strings.HasPrefix(remote, "git@") {
-		return "", false
+		return "", "", false
 	}
 	abs, err := filepath.Abs(remote)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	if top, ok := probe.root(abs); ok { // discovery already asked git
-		return top, true
+	if known, ok := probe.root(abs); ok { // discovery already asked git
+		return known.top, known.common, true
 	}
-	// One call answers both questions; a bare repository has no work tree,
+	// One call answers all questions; a bare repository has no work tree,
 	// so --show-toplevel fails and the call reads as "not a working repo".
-	out, err := runGitEnv(ctx, abs, Options{}, "rev-parse", "--is-bare-repository", "--show-toplevel")
+	out, err := runGitEnv(ctx, abs, Options{}, "rev-parse", "--is-bare-repository", "--show-toplevel", "--git-common-dir")
 	facts := lines(out)
-	if err != nil || len(facts) != 2 || facts[0] != "false" {
-		return "", false
+	if err != nil || len(facts) != 3 || facts[0] != "false" {
+		return "", "", false
 	}
-	return filepath.Clean(facts[1]), true
+	return filepath.Clean(facts[1]), absoluteFrom(abs, facts[2]), true
+}
+
+// absoluteFrom resolves a path that git printed relative to dir.
+func absoluteFrom(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
 }
 
 func (s *Store) initLocal(ctx context.Context) error {
 	if out, _, err := s.git(ctx, "rev-parse", "--git-common-dir"); err == nil {
-		common := strings.TrimSpace(out)
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(s.dir, common)
-		}
-		selected, selectedErr := runGitEnv(ctx, s.localDir, s.opts, "rev-parse", "--git-common-dir")
-		if selectedErr != nil {
-			return fmt.Errorf("store: resolve local common Git dir: %w", selectedErr)
-		}
-		expected := strings.TrimSpace(selected)
-		if !filepath.IsAbs(expected) {
-			expected = filepath.Join(s.localDir, expected)
-		}
-		if !samePath(common, expected) {
+		common := absoluteFrom(s.dir, strings.TrimSpace(out))
+		if !samePath(common, s.localCommon) {
 			return fmt.Errorf("store: local working copy %s belongs to another repository", s.dir)
 		}
 		return nil
@@ -144,7 +143,11 @@ func lockGitRepository(ctx context.Context, dir string) (func(), bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("find local Git lock directory: %w", err)
 	}
-	common := strings.TrimSpace(out)
+	return lockGitDir(strings.TrimSpace(out))
+}
+
+// lockGitDir takes the publication lock in a common Git directory.
+func lockGitDir(common string) (func(), bool, error) {
 	if err := os.MkdirAll(common, 0o750); err != nil {
 		return nil, false, err
 	}
@@ -162,12 +165,8 @@ func lockGitRepository(ctx context.Context, dir string) (func(), bool, error) {
 	return func() { _ = file.Close() }, false, nil
 }
 
-func (s *Store) lockLocalPublication(ctx context.Context) (func(), bool, error) {
-	return lockGitRepository(ctx, s.dir)
-}
-
 func (s *Store) publishLocal(ctx context.Context, candidate, base string, preserve bool) (bool, error) {
-	release, busy, err := s.lockLocalPublication(ctx)
+	release, busy, err := lockGitDir(s.localCommon)
 	if err != nil {
 		return false, err
 	}
