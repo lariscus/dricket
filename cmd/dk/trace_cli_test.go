@@ -163,8 +163,13 @@ func TestReadProcessBudget(t *testing.T) {
 }
 
 // TestWriteProcessBudget pins R-33 for a local store with the ticket branch
-// checked out. Each extra process costs every call of a frontend.
+// checked out. Each extra process costs every call of a frontend. The line
+// ending setting is fixed: with core.autocrlf a write right after `dk commit`
+// needs further attempts (R-36), and this budget is that of one attempt.
 func TestWriteProcessBudget(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "false")
 	dir := traceStore(t, 1)
 	for _, c := range []struct {
 		max  int
