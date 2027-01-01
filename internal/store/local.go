@@ -282,14 +282,6 @@ func (s *Store) reconcileLocal(ctx context.Context, candidate string) (bool, err
 	return false, err
 }
 
-func (s *Store) configFileLocal(ctx context.Context, name string) ([]byte, error) {
-	out, _, err := s.readGit(ctx, "show", "refs/heads/main:"+name)
-	if err != nil {
-		return nil, nil
-	}
-	return []byte(out), nil
-}
-
 func ensureEmptyHooks(dataDir string) (string, error) {
 	dir := filepath.Join(dataDir, "empty-hooks")
 	if err := os.MkdirAll(dir, 0o750); err != nil {

@@ -150,3 +150,61 @@ func TestHeadSHAMatchesGit(t *testing.T) {
 		})
 	}
 }
+
+// The prefixes bring the configuration along. Both must read like one call
+// each, present or absent, and the brought one must not outlive its one use.
+func TestConfigFilesReadTogether(t *testing.T) {
+	ctx := context.Background()
+	local := initDiscoveryStore(t, "tickets")
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	runGit(t, local, "clone", "--quiet", "--bare", local, bare)
+	for name, remote := range map[string]string{"local": local, "remote": bare} {
+		t.Run(name, func(t *testing.T) {
+			st := openStore(t, remote, "config", nil)
+			commit := func(files map[string]string) {
+				t.Helper()
+				work := filepath.Join(t.TempDir(), "work")
+				runGit(t, remote, "worktree", "add", "--quiet", "--force", work, "main")
+				runGit(t, work, "rm", "--quiet", "-rf", "--ignore-unmatch", ".")
+				for file, content := range files {
+					if err := os.WriteFile(filepath.Join(work, file), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				runGit(t, work, "add", "--all")
+				runGit(t, work, "-c", "user.name=a", "-c", "user.email=a@invalid", "commit", "--quiet", "--allow-empty", "-m", "config")
+				runGit(t, remote, "worktree", "remove", "--force", work)
+			}
+			read := func(file string) []byte {
+				t.Helper()
+				data, err := st.ConfigFile(ctx, file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			for _, files := range []map[string]string{
+				{"prefixes.toml": "prefixes = [\"app\"]\n", "dricket.toml": "# no newline at the end"},
+				{"prefixes.toml": "", "dricket.toml": "\n\nblank\n\n"},
+				{"prefixes.toml": "only = 1\n"},
+				{"dricket.toml": "# only\n"},
+				{},
+			} {
+				commit(files)
+				for _, file := range []string{"prefixes.toml", "dricket.toml", "dricket.toml"} {
+					want, exists := files[file]
+					if got := read(file); string(got) != want || (got != nil) != exists {
+						t.Errorf("%v: %s = %q (nil %v)", files, file, got, got == nil)
+					}
+				}
+			}
+			commit(map[string]string{"dricket.toml": "# old\n"})
+			read("prefixes.toml")
+			read("dricket.toml")
+			commit(map[string]string{"dricket.toml": "# new\n"})
+			if got := read("dricket.toml"); string(got) != "# new\n" {
+				t.Errorf("a later question got %q; want the new file", got)
+			}
+		})
+	}
+}

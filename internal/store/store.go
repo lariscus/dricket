@@ -95,6 +95,7 @@ type Store struct {
 	localCommon     string // its common Git directory (shared by all worktrees)
 	headRev         string // immutable read revision for this attempt
 	baseSHA         string // expected old local head for the current attempt
+	configNext      map[string][]byte // config files read together with the last one asked for
 	headSHA         string // private HEAD as this process's write left it; empty = ask git
 	hooksPath       string // fixed empty hook path for local shared worktrees
 	localAttempt    int
@@ -704,9 +705,13 @@ const configRef = "refs/dricket/config"
 // is absent. Local non-bare stores read their main ref directly; remote and
 // bare stores fetch into a private config ref.
 func (s *Store) ConfigFile(ctx context.Context, name string) ([]byte, error) {
+	if data, ok := s.configNext[name]; ok {
+		delete(s.configNext, name)
+		return data, nil
+	}
 	defer trace.Begin("read config " + name)()
 	if s.localDir != "" {
-		return s.configFileLocal(ctx, name)
+		return s.showConfig(ctx, "refs/heads/main", name)
 	}
 	// --no-write-fetch-head keeps FETCH_HEAD, which the ticket protocol
 	// reads against, pointing at the ticket branch.
@@ -718,11 +723,58 @@ func (s *Store) ConfigFile(ctx context.Context, name string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("fetch origin main: %s", firstLine(stderr))
 	}
-	out, _, err := s.git(ctx, "show", configRef+":"+name)
+	return s.showConfig(ctx, configRef, name)
+}
+
+// configFiles are the files a command may need from the protected branch.
+var configFiles = []string{"prefixes.toml", "dricket.toml"}
+
+// showConfig reads one file of ref, nil when it is absent. A command that
+// asks for the prefixes needs the configuration next, so that one comes from
+// the same call. It is handed out once; a further question asks git again.
+func (s *Store) showConfig(ctx context.Context, ref, name string) ([]byte, error) {
+	if name == "prefixes.toml" && s.gitRunner == nil { // test stubs cannot feed stdin
+		if files, ok := s.batchConfig(ctx, ref); ok {
+			s.configNext = map[string][]byte{"dricket.toml": files["dricket.toml"]}
+			return files[name], nil
+		}
+	}
+	out, _, err := s.readGit(ctx, "show", ref+":"+name)
 	if err != nil {
 		return nil, nil // file absent on main: defaults apply
 	}
 	return []byte(out), nil
+}
+
+// batchConfig reads all configFiles of ref in one call; an absent file is nil.
+// ok is false when the answer is not plainly "these files".
+func (s *Store) batchConfig(ctx context.Context, ref string) (map[string][]byte, bool) {
+	request := ""
+	for _, name := range configFiles {
+		request += ref + ":" + name + "\n"
+	}
+	rest, _, err := s.readGitIn(ctx, strings.NewReader(request), "cat-file", "--batch")
+	if err != nil {
+		return nil, false
+	}
+	files := map[string][]byte{}
+	for _, name := range configFiles {
+		header, body, _ := strings.Cut(rest, "\n")
+		if header == ref+":"+name+" missing" {
+			files[name], rest = nil, body
+			continue
+		}
+		f := strings.Fields(header) // id type size
+		if len(f) != 3 || f[1] != "blob" {
+			return nil, false
+		}
+		size, err := strconv.Atoi(f[2])
+		if err != nil || size < 0 || size >= len(body) {
+			return nil, false
+		}
+		files[name], rest = []byte(body[:size]), body[size+1:]
+	}
+	return files, true
 }
 
 // ------------------------------------------------------------ history ----
