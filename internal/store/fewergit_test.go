@@ -80,3 +80,40 @@ func TestLocalBaseIsTheTicketBranch(t *testing.T) {
 		t.Errorf("branch without a commit: base %q, hasRef %v", st.baseSHA, st.hasRef)
 	}
 }
+
+// Open accepts a private clone in any state it can be found in.
+func TestOpenRepairsThePrivateClone(t *testing.T) {
+	bare := setupBare(t, true)
+	data := t.TempDir()
+	open := func() (*Store, error) {
+		return Open(context.Background(), Options{Remote: bare, DataDir: data, Profile: initOpts("").Profile})
+	}
+	st, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Write(context.Background(), writeFileSpec("tickets/a.txt", "a\n", nil)); err != nil {
+		t.Fatal(err)
+	}
+	head := func() string { return strings.TrimSpace(runGit(t, st.Dir(), "symbolic-ref", "HEAD")) }
+	if got := head(); got != "refs/heads/tickets" {
+		t.Errorf("HEAD of a new clone = %q", got)
+	}
+
+	runGit(t, st.Dir(), "checkout", "--quiet", "--detach")
+	runGit(t, st.Dir(), "remote", "remove", "origin")
+	if _, err := open(); err != nil {
+		t.Fatalf("open with a detached HEAD and no origin: %v", err)
+	}
+	if got := head(); got != "refs/heads/tickets" {
+		t.Errorf("HEAD after the repair = %q", got)
+	}
+	if got := strings.TrimSpace(runGit(t, st.Dir(), "remote", "get-url", "origin")); got != bare {
+		t.Errorf("origin after the repair = %q, want %q", got, bare)
+	}
+
+	runGit(t, st.Dir(), "remote", "set-url", "origin", bare+"-other")
+	if _, err := open(); err == nil || !strings.Contains(err.Error(), "belongs to remote") {
+		t.Errorf("open of a clone of another remote = %v; want a refusal", err)
+	}
+}

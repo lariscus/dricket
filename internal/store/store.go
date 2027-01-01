@@ -212,20 +212,26 @@ func (s *Store) Close() error { return nil }
 
 // initOnce makes the private working copy usable for local CAS or push CAS.
 func (s *Store) initOnce(ctx context.Context) error {
-	if _, _, err := s.git(ctx, "rev-parse", "--git-dir"); err == nil {
-		if out, _, err := s.git(ctx, "remote", "get-url", "origin"); err != nil || strings.TrimSpace(out) != s.opts.Remote {
-			if err == nil {
-				return fmt.Errorf("store: working copy %s belongs to remote %q, not %q", s.dir, strings.TrimSpace(out), s.opts.Remote)
-			}
-			_, _, _ = s.git(ctx, "remote", "add", "origin", s.opts.Remote)
+	// One question answers two: success means "a repository, HEAD on a
+	// branch", exit 1 "a repository, HEAD detached", anything else "none".
+	_, _, headErr := s.git(ctx, "symbolic-ref", "--quiet", "HEAD")
+	var exitErr *exec.ExitError
+	if headErr != nil && (!errors.As(headErr, &exitErr) || exitErr.ExitCode() != 1) {
+		// init leaves HEAD on the ticket branch.
+		if _, _, err := s.git(ctx, "init", "--quiet", "--initial-branch="+s.opts.branch()); err != nil {
+			return fmt.Errorf("store: init: %w", err)
 		}
-	} else if _, _, err := s.git(ctx, "init", "--quiet", "--initial-branch="+s.opts.branch()); err != nil {
-		return fmt.Errorf("store: init: %w", err)
-	} else if _, _, err := s.git(ctx, "remote", "add", "origin", s.opts.Remote); err != nil {
-		return fmt.Errorf("store: remote add: %w", err)
+		if _, _, err := s.git(ctx, "remote", "add", "origin", s.opts.Remote); err != nil {
+			return fmt.Errorf("store: remote add: %w", err)
+		}
+		return nil
 	}
-	if _, _, err := s.git(ctx, "symbolic-ref", "--quiet", "HEAD"); err != nil {
-		// Unborn HEAD: point it at the ticket branch.
+	if out, _, err := s.git(ctx, "remote", "get-url", "origin"); err != nil {
+		_, _, _ = s.git(ctx, "remote", "add", "origin", s.opts.Remote)
+	} else if strings.TrimSpace(out) != s.opts.Remote {
+		return fmt.Errorf("store: working copy %s belongs to remote %q, not %q", s.dir, strings.TrimSpace(out), s.opts.Remote)
+	}
+	if headErr != nil {
 		if _, _, err := s.git(ctx, "symbolic-ref", "HEAD", "refs/heads/"+s.opts.branch()); err != nil {
 			return fmt.Errorf("store: set HEAD: %w", err)
 		}
