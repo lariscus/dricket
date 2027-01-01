@@ -3,12 +3,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/lariscus/dricket/internal/trace"
@@ -18,24 +20,27 @@ import (
 // can contain unique uncommitted work and is never cleaned implicitly.
 type Workspace struct {
 	dir                   string
+	probe                 *Probe // repository facts shared with discovery
 	beforeFinalResetCheck func() // deterministic race injection for adoption tests
 }
 
 // OpenWorkspace finds the enclosing Git working tree.
 func OpenWorkspace(ctx context.Context, dir string) (*Workspace, error) {
+	return OpenWorkspaceWith(ctx, NewProbe(), dir)
+}
+
+// OpenWorkspaceWith is OpenWorkspace that shares what it learns with the
+// discovery of the same call through probe.
+func OpenWorkspaceWith(ctx context.Context, probe *Probe, dir string) (*Workspace, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	out, err := runGitEnv(ctx, abs, Options{}, "rev-parse", "--show-toplevel")
-	if err != nil {
+	top, _, err := probe.inspect(ctx, abs)
+	if err != nil || top == "" {
 		return nil, errors.New("not inside a git working tree")
 	}
-	root := strings.TrimSpace(out)
-	if root == "" {
-		return nil, errors.New("not inside a git working tree")
-	}
-	return &Workspace{dir: filepath.Clean(root)}, nil
+	return &Workspace{dir: filepath.Clean(top), probe: probe}, nil
 }
 
 // Dir returns the checkout root.
@@ -48,43 +53,49 @@ func (w *Workspace) RemoteBranch(ctx context.Context) (string, string, error) {
 		return "", "", errors.New("workspace is not on a local branch")
 	}
 	remote := w.dir
-	if origin, err := w.git(ctx, "remote", "get-url", "origin"); err == nil && strings.TrimSpace(origin) != "" {
-		remote = strings.TrimSpace(origin)
+	if origin := w.probe.origin(ctx, w.dir); origin != "" {
+		remote = origin
 	}
 	return remote, strings.TrimSpace(branch), nil
 }
 
 func (w *Workspace) git(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.longpaths=true"}, args...)...) // #nosec G204 -- fixed executable, argument list, validated paths
-	cmd.Dir = w.dir
-	out, err := trace.CombinedOutput(cmd)
+	out, err := trace.CombinedOutput(w.command(ctx, args...))
 	return string(out), err
 }
 
-// Sync fast-forwards a clean checkout; local stores already share the ref.
-func (w *Workspace) Sync(ctx context.Context) error {
-	if err := w.requireClean(ctx); err != nil {
-		return err
-	}
-	branch, err := w.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+func (w *Workspace) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.longpaths=true"}, args...)...) // #nosec G204 -- fixed executable, argument list, validated paths
+	cmd.Dir = w.dir
+	return cmd
+}
+
+// Sync fast-forwards a clean checkout and returns its branch; local stores
+// already share the ref.
+func (w *Workspace) Sync(ctx context.Context) (string, error) {
+	paths, branch, err := w.status(ctx)
 	if err != nil {
-		return errors.New("workspace is not on a local branch")
+		return "", err
 	}
-	branch = strings.TrimSpace(branch)
+	if len(paths) != 0 {
+		return "", fmt.Errorf("ticket checkout has local changes (%s); commit or restore them first", strings.Join(paths, ", "))
+	}
+	if branch == "" {
+		return "", errors.New("workspace is not on a local branch")
+	}
 	if err := checkRefName(ctx, branch); err != nil {
-		return err
+		return "", err
 	}
-	origin, err := w.git(ctx, "remote", "get-url", "origin")
-	if err != nil || strings.TrimSpace(origin) == "" {
-		return nil // local stores already share the ticket ref with the workspace
+	if w.probe.origin(ctx, w.dir) == "" {
+		return branch, nil // local stores already share the ticket ref with the workspace
 	}
 	if _, err := w.git(ctx, "fetch", "--quiet", "origin", "refs/heads/"+branch); err != nil {
-		return fmt.Errorf("fetch ticket branch: %w", err)
+		return "", fmt.Errorf("fetch ticket branch: %w", err)
 	}
 	if _, err := w.git(ctx, "merge", "--ff-only", "--quiet", "FETCH_HEAD"); err != nil {
-		return errors.New("ticket checkout cannot be fast-forwarded; local history was left unchanged")
+		return "", errors.New("ticket checkout cannot be fast-forwarded; local history was left unchanged")
 	}
-	return nil
+	return branch, nil
 }
 
 // Restore discards local working-tree changes to one path without fetching.
@@ -130,17 +141,15 @@ func (w *Workspace) Adopt(ctx context.Context, commit, path, expected string) er
 	if string(content) != expected {
 		return errors.New("edited file changed while the commit was running")
 	}
-	if err := w.requireOnly(ctx, clean); err != nil {
+	branch, err := w.requireOnly(ctx, clean)
+	if err != nil {
 		return err
 	}
-	branch, err := w.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
+	if branch == "" {
 		return errors.New("workspace is not on a local branch")
 	}
-	branch = strings.TrimSpace(branch)
 	historyRef := "refs/heads/" + branch
-	origin, err := w.git(ctx, "remote", "get-url", "origin")
-	local := err != nil || strings.TrimSpace(origin) == ""
+	local := w.probe.origin(ctx, w.dir) == ""
 	if !local {
 		if _, err := w.git(ctx, "fetch", "--quiet", "origin", historyRef); err != nil {
 			return fmt.Errorf("fetch accepted commit: %w", err)
@@ -156,10 +165,11 @@ func (w *Workspace) Adopt(ctx context.Context, commit, path, expected string) er
 		}
 		defer release()
 	}
-	if _, err := w.git(ctx, "cat-file", "-e", commit+"^{commit}"); err != nil {
-		return errors.New("accepted commit is not available in the store")
-	}
 	if _, err := w.git(ctx, "merge-base", "--is-ancestor", commit, historyRef); err != nil {
+		// A commit that is missing fails this check too; ask which it was.
+		if _, err := w.git(ctx, "cat-file", "-e", commit+"^{commit}"); err != nil {
+			return errors.New("accepted commit is not available in the store")
+		}
 		return errors.New("accepted commit is not in the ticket history")
 	}
 	if _, err := w.git(ctx, "merge-base", "--is-ancestor", "HEAD", commit); err != nil {
@@ -187,7 +197,7 @@ func (w *Workspace) Adopt(ctx context.Context, commit, path, expected string) er
 	if string(content) != expected {
 		return errors.New("edited file changed while the commit was running")
 	}
-	if err := w.requireOnly(ctx, clean); err != nil {
+	if _, err := w.requireOnly(ctx, clean); err != nil {
 		return err
 	}
 	if _, err := w.git(ctx, "reset", "--hard", "--quiet", commit); err != nil {
@@ -196,50 +206,88 @@ func (w *Workspace) Adopt(ctx context.Context, commit, path, expected string) er
 	return nil
 }
 
-func (w *Workspace) requireClean(ctx context.Context) error {
-	paths, err := w.dirtyPaths(ctx)
+// requireOnly proves that allowed is the only dirty path and returns the
+// branch of the checkout.
+func (w *Workspace) requireOnly(ctx context.Context, allowed string) (string, error) {
+	paths, branch, err := w.status(ctx)
 	if err != nil {
-		return err
-	}
-	if len(paths) != 0 {
-		return fmt.Errorf("ticket checkout has local changes (%s); commit or restore them first", strings.Join(paths, ", "))
-	}
-	return nil
-}
-
-func (w *Workspace) requireOnly(ctx context.Context, allowed string) error {
-	paths, err := w.dirtyPaths(ctx)
-	if err != nil {
-		return err
+		return "", err
 	}
 	for _, path := range paths {
 		if path != allowed {
-			return errors.New("ticket checkout has changes outside the committed ticket")
+			return "", errors.New("ticket checkout has changes outside the committed ticket")
 		}
 	}
-	return nil
+	return branch, nil
 }
 
 func (w *Workspace) dirtyPaths(ctx context.Context) ([]string, error) {
-	out, err := w.git(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil {
-		return nil, err
+	paths, _, err := w.status(ctx)
+	return paths, err
+}
+
+// status returns the dirty paths and the local branch HEAD is on, "" when it
+// is on none, from one look at the checkout.
+func (w *Workspace) status(ctx context.Context) ([]string, string, error) {
+	cmd := w.command(ctx, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all")
+	var out, warning bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &warning
+	if err := trace.Run(cmd); err != nil {
+		return nil, "", err
 	}
+	paths, branch, err := parseStatus(out.String())
+	if err != nil {
+		return nil, "", err
+	}
+	if text := firstLine(warning.String()); text != "" {
+		// Git could not look everywhere (an unreadable folder, say): that
+		// checkout does not pass as clean.
+		paths = append(paths, text)
+	}
+	if branch == "(detached)" {
+		// Git prints this for a detached HEAD, and a branch may be called so.
+		short, err := w.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+		if err != nil {
+			return paths, "", nil
+		}
+		return paths, strings.TrimSpace(short), nil
+	}
+	return paths, branch, nil
+}
+
+// parseStatus reads `git status --porcelain=v2 --branch -z`: tracked paths in
+// order, then untracked ones.
+func parseStatus(out string) (paths []string, branch string, err error) {
+	// Fields before the path, by kind of entry (git-status, "Porcelain v2").
+	before := map[byte]int{'1': 8, '2': 9, 'u': 10, '?': 1}
+	var untracked []string
 	parts := strings.Split(out, "\x00")
-	paths := make([]string, 0, len(parts))
 	for i := 0; i < len(parts); i++ {
 		entry := parts[i]
 		if entry == "" {
 			continue
 		}
-		if len(entry) < 4 {
-			return nil, errors.New("cannot parse git status")
+		if entry[0] == '#' {
+			if name, ok := strings.CutPrefix(entry, "# branch.head "); ok {
+				branch = name
+			}
+			continue
 		}
-		path := strings.ReplaceAll(entry[3:], "\\", "/")
+		n := before[entry[0]]
+		f := strings.SplitN(entry, " ", n+1)
+		if n == 0 || len(f) != n+1 {
+			return nil, "", errors.New("cannot parse git status")
+		}
+		path := strings.ReplaceAll(f[n], "\\", "/")
+		if entry[0] == '?' {
+			untracked = append(untracked, path)
+			continue
+		}
 		paths = append(paths, path)
-		if entry[0] == 'R' || entry[0] == 'C' {
-			i++
+		if entry[0] == '2' {
+			i++ // the path it was renamed from
 		}
 	}
-	return paths, nil
+	sort.Strings(paths) // unmerged paths come last in this format
+	return append(paths, untracked...), branch, nil
 }

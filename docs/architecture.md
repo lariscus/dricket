@@ -172,7 +172,7 @@ sequenceDiagram
   participant C as dk (read command)
   participant G as git (installed)
   participant S as Store repository
-  C->>G: rev-parse --is-inside-work-tree --show-toplevel
+  C->>G: rev-parse --is-inside-work-tree --show-toplevel --git-common-dir
   C->>G: show refs/heads/main:dricket.toml (branch name)
   C->>G: remote get-url origin (local or remote store)
   alt local store
@@ -189,6 +189,10 @@ four git processes for `show`, five for `ls` however many tickets exist. It
 never resets, cleans or locks the private working copy, so parallel reads are
 safe. `dk --trace` (or `DK_TRACE=1`) prints each step and every git process on
 stderr (ADR-0014).
+
+Within one command, `store.Probe` shares what no dk command changes: the
+work-tree root, the common Git directory and the URL of `origin`. Refs, HEAD,
+the index, files and the configuration are never answered from it.
 
 ## 7. Deployment view
 

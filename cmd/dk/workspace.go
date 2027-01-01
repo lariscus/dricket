@@ -17,7 +17,10 @@ func selectedWorkspace(e *env) (*store.Workspace, *service.Service, *cliError) {
 	if err != nil {
 		return nil, nil, &cliError{code: exitError, kind: "error", msg: err.Error()}
 	}
-	ws, err := store.OpenWorkspace(context.Background(), cwd)
+	if e.probe == nil {
+		e.probe = store.NewProbe()
+	}
+	ws, err := store.OpenWorkspaceWith(context.Background(), e.probe, cwd)
 	if err != nil {
 		return nil, nil, &cliError{code: exitError, kind: "error", msg: err.Error()}
 	}
@@ -44,10 +47,7 @@ func runSync(e *env, args []string) (any, *cliError) {
 	if cerr != nil {
 		return nil, cerr
 	}
-	if err := ws.Sync(context.Background()); err != nil {
-		return nil, wrapErr(err)
-	}
-	_, branch, err := ws.RemoteBranch(context.Background())
+	branch, err := ws.Sync(context.Background())
 	if err != nil {
 		return nil, wrapErr(err)
 	}

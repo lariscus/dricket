@@ -91,11 +91,15 @@ type gitAtFunc func(context.Context, string, Options, ...string) (string, error)
 type Store struct {
 	opts            Options
 	dir             string
-	localDir        string // non-bare local repository root; empty = push CAS
-	headRev         string // immutable read revision for this attempt
-	baseSHA         string // expected old local head for the current attempt
-	hooksPath       string // fixed empty hook path for local shared worktrees
+	localDir        string            // non-bare local repository root; empty = push CAS
+	localCommon     string            // its common Git directory (shared by all worktrees)
+	headRev         string            // immutable read revision for this attempt
+	baseSHA         string            // expected old local head for the current attempt
+	configNext      map[string][]byte // config files read together with the last one asked for
+	headSHA         string            // private HEAD as this process's write left it; empty = ask git
+	hooksPath       string            // fixed empty hook path for local shared worktrees
 	localAttempt    int
+	checkedOut      bool            // a checkout had the ticket branch at the attempt's refresh
 	localDirty      map[string]bool // user paths dirty at the attempt's refresh
 	gitConfigGlobal string          // empty = ambient user configuration applies
 	gitRunner       gitRunnerFunc
@@ -135,11 +139,12 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	dir := filepath.Join(opts.DataDir, slug(opts.Remote)+"-"+opts.branch()+"-"+slug(opts.Profile.OwnerID))
 
 	s := &Store{opts: opts, dir: dir, headRev: "FETCH_HEAD", gitAt: runGitEnv, sleep: time.Sleep}
-	if localDir, ok := localWorkingRepository(ctx, opts.Probe, opts.Remote); ok {
+	if localDir, common, ok := localWorkingRepository(ctx, opts.Probe, opts.Remote); ok {
 		// A local store is read straight from the repository; the private
 		// worktree is created by the first write (ensurePrivate), so a read
 		// never touches it (ADR-0014).
 		s.localDir = localDir
+		s.localCommon = common
 		s.headRev = "HEAD"
 	} else if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("store: working copy dir: %w", err)
@@ -196,8 +201,12 @@ func (s *Store) RemoteBranch() (string, string) { return s.opts.Remote, s.opts.b
 // IsLocal reports whether writes publish through local ref CAS instead of push.
 func (s *Store) IsLocal() bool { return s.localDir != "" }
 
-// HeadSHA returns the commit at the private working copy's HEAD.
+// HeadSHA returns the commit at the private working copy's HEAD: the commit
+// of the last write, or the base it was checked against.
 func (s *Store) HeadSHA(ctx context.Context) (string, error) {
+	if s.headSHA != "" {
+		return s.headSHA, nil
+	}
 	out, _, err := s.git(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
@@ -210,20 +219,26 @@ func (s *Store) Close() error { return nil }
 
 // initOnce makes the private working copy usable for local CAS or push CAS.
 func (s *Store) initOnce(ctx context.Context) error {
-	if _, _, err := s.git(ctx, "rev-parse", "--git-dir"); err == nil {
-		if out, _, err := s.git(ctx, "remote", "get-url", "origin"); err != nil || strings.TrimSpace(out) != s.opts.Remote {
-			if err == nil {
-				return fmt.Errorf("store: working copy %s belongs to remote %q, not %q", s.dir, strings.TrimSpace(out), s.opts.Remote)
-			}
-			_, _, _ = s.git(ctx, "remote", "add", "origin", s.opts.Remote)
+	// One question answers two: success means "a repository, HEAD on a
+	// branch", exit 1 "a repository, HEAD detached", anything else "none".
+	_, _, headErr := s.git(ctx, "symbolic-ref", "--quiet", "HEAD")
+	var exitErr *exec.ExitError
+	if headErr != nil && (!errors.As(headErr, &exitErr) || exitErr.ExitCode() != 1) {
+		// init leaves HEAD on the ticket branch.
+		if _, _, err := s.git(ctx, "init", "--quiet", "--initial-branch="+s.opts.branch()); err != nil {
+			return fmt.Errorf("store: init: %w", err)
 		}
-	} else if _, _, err := s.git(ctx, "init", "--quiet", "--initial-branch="+s.opts.branch()); err != nil {
-		return fmt.Errorf("store: init: %w", err)
-	} else if _, _, err := s.git(ctx, "remote", "add", "origin", s.opts.Remote); err != nil {
-		return fmt.Errorf("store: remote add: %w", err)
+		if _, _, err := s.git(ctx, "remote", "add", "origin", s.opts.Remote); err != nil {
+			return fmt.Errorf("store: remote add: %w", err)
+		}
+		return nil
 	}
-	if _, _, err := s.git(ctx, "symbolic-ref", "--quiet", "HEAD"); err != nil {
-		// Unborn HEAD: point it at the ticket branch.
+	if out, _, err := s.git(ctx, "remote", "get-url", "origin"); err != nil {
+		_, _, _ = s.git(ctx, "remote", "add", "origin", s.opts.Remote)
+	} else if strings.TrimSpace(out) != s.opts.Remote {
+		return fmt.Errorf("store: working copy %s belongs to remote %q, not %q", s.dir, strings.TrimSpace(out), s.opts.Remote)
+	}
+	if headErr != nil {
 		if _, _, err := s.git(ctx, "symbolic-ref", "HEAD", "refs/heads/"+s.opts.branch()); err != nil {
 			return fmt.Errorf("store: set HEAD: %w", err)
 		}
@@ -373,6 +388,7 @@ func (s *Store) Pin(ctx context.Context) error {
 func (s *Store) refresh(ctx context.Context) error {
 	defer trace.Begin("refresh private copy")()
 	s.writeMode = true
+	s.headSHA = ""
 	if s.localDir != "" {
 		return s.refreshLocal(ctx)
 	}
@@ -690,13 +706,18 @@ const configRef = "refs/dricket/config"
 // is absent. Local non-bare stores read their main ref directly; remote and
 // bare stores fetch into a private config ref.
 func (s *Store) ConfigFile(ctx context.Context, name string) ([]byte, error) {
+	if data, ok := s.configNext[name]; ok {
+		delete(s.configNext, name)
+		return data, nil
+	}
 	defer trace.Begin("read config " + name)()
 	if s.localDir != "" {
-		return s.configFileLocal(ctx, name)
+		return s.showConfig(ctx, "refs/heads/main", name)
 	}
 	// --no-write-fetch-head keeps FETCH_HEAD, which the ticket protocol
-	// reads against, pointing at the ticket branch.
-	_, stderr, err := s.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "origin",
+	// reads against, pointing at the ticket branch. Git's upkeep of the
+	// clone runs with the fetch of the ticket branch.
+	_, stderr, err := s.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "--no-auto-maintenance", "origin",
 		fmt.Sprintf("+refs/heads/main:%s", configRef))
 	if err != nil {
 		if strings.Contains(stderr, "couldn't find remote ref") {
@@ -704,11 +725,58 @@ func (s *Store) ConfigFile(ctx context.Context, name string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("fetch origin main: %s", firstLine(stderr))
 	}
-	out, _, err := s.git(ctx, "show", configRef+":"+name)
+	return s.showConfig(ctx, configRef, name)
+}
+
+// configFiles are the files a command may need from the protected branch.
+var configFiles = []string{"prefixes.toml", "dricket.toml"}
+
+// showConfig reads one file of ref, nil when it is absent. A command that
+// asks for the prefixes needs the configuration next, so that one comes from
+// the same call. It is handed out once; a further question asks git again.
+func (s *Store) showConfig(ctx context.Context, ref, name string) ([]byte, error) {
+	if name == "prefixes.toml" && s.gitRunner == nil { // test stubs cannot feed stdin
+		if files, ok := s.batchConfig(ctx, ref); ok {
+			s.configNext = map[string][]byte{"dricket.toml": files["dricket.toml"]}
+			return files[name], nil
+		}
+	}
+	out, _, err := s.readGit(ctx, "show", ref+":"+name)
 	if err != nil {
 		return nil, nil // file absent on main: defaults apply
 	}
 	return []byte(out), nil
+}
+
+// batchConfig reads all configFiles of ref in one call; an absent file is nil.
+// ok is false when the answer is not plainly "these files".
+func (s *Store) batchConfig(ctx context.Context, ref string) (map[string][]byte, bool) {
+	request := ""
+	for _, name := range configFiles {
+		request += ref + ":" + name + "\n"
+	}
+	rest, _, err := s.readGitIn(ctx, strings.NewReader(request), "cat-file", "--batch")
+	if err != nil {
+		return nil, false
+	}
+	files := map[string][]byte{}
+	for _, name := range configFiles {
+		header, body, _ := strings.Cut(rest, "\n")
+		if header == ref+":"+name+" missing" {
+			files[name], rest = nil, body
+			continue
+		}
+		f := strings.Fields(header) // id type size
+		if len(f) != 3 || f[1] != "blob" {
+			return nil, false
+		}
+		size, err := strconv.Atoi(f[2])
+		if err != nil || size < 0 || size >= len(body) {
+			return nil, false
+		}
+		files[name], rest = []byte(body[:size]), body[size+1:]
+	}
+	return files, true
 }
 
 // ------------------------------------------------------------ history ----

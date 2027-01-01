@@ -4,8 +4,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -72,16 +74,12 @@ func InspectRootWith(ctx context.Context, probe *Probe, dir string) (Discovery, 
 	if probe.knownNotRoot(dir) {
 		return Discovery{}, false, nil
 	}
-	out, err := runGitEnv(ctx, dir, Options{}, "rev-parse", "--is-inside-work-tree", "--show-toplevel")
-	facts := lines(out)
-	if err != nil || len(facts) != 2 || facts[0] != "true" {
-		return Discovery{}, false, nil
+	if _, known := probe.root(dir); !known {
+		top, inside, err := probe.inspect(ctx, dir)
+		if err != nil || !inside || !samePath(top, dir) {
+			return Discovery{}, false, nil
+		}
 	}
-	if !samePath(facts[1], dir) {
-		probe.markNotRoots(dir, facts[1])
-		return Discovery{}, false, nil
-	}
-	probe.rememberRoot(dir, facts[1])
 
 	committed, gitErr := runGitEnv(ctx, dir, Options{}, "show", "refs/heads/main:dricket.toml")
 	var data []byte
@@ -102,10 +100,8 @@ func InspectRootWith(ctx context.Context, probe *Probe, dir string) (Discovery, 
 	}
 
 	remote := dir
-	if origin, err := runGitEnv(ctx, dir, Options{}, "remote", "get-url", "origin"); err == nil {
-		if u := strings.TrimSpace(origin); u != "" {
-			remote = u
-		}
+	if u := probe.origin(ctx, dir); u != "" {
+		remote = u
 	}
 	return Discovery{Dir: dir, Remote: remote, Branch: branch}, true, nil
 }
@@ -115,13 +111,73 @@ func InspectRootWith(ctx context.Context, probe *Probe, dir string) (Discovery, 
 // Probe is valid and remembers nothing.
 type Probe struct {
 	mu       sync.Mutex
-	roots    map[string]string // directory -> work-tree root git reported
-	notRoots map[string]bool   // directories known to lie inside a work tree, below its root
+	roots    map[string]repoRoot // directory -> what git reported about the work tree there
+	notRoots map[string]bool     // directories known to lie inside a work tree, below its root
+	origins  map[string]string   // work-tree root -> URL of origin, "" without one
 }
+
+// repoRoot is a work-tree root with the common Git directory behind it. Both
+// are fixed for the length of one call.
+type repoRoot struct{ top, common string }
 
 // NewProbe returns an empty Probe.
 func NewProbe() *Probe {
-	return &Probe{roots: map[string]string{}, notRoots: map[string]bool{}}
+	return &Probe{roots: map[string]repoRoot{}, notRoots: map[string]bool{}, origins: map[string]string{}}
+}
+
+// inspect asks git about the work tree around dir and remembers the answer.
+// inside is false when dir lies outside the work tree it belongs to.
+func (p *Probe) inspect(ctx context.Context, dir string) (top string, inside bool, err error) {
+	out, err := runGitEnv(ctx, dir, Options{}, "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir")
+	if err != nil {
+		return "", false, err
+	}
+	facts := lines(out)
+	if len(facts) != 3 {
+		return "", false, fmt.Errorf("rev-parse: unexpected %q", firstLine(out))
+	}
+	top, inside = facts[1], facts[0] == "true"
+	switch {
+	case !inside:
+	case samePath(top, dir):
+		p.rememberRoot(dir, top, absoluteFrom(dir, facts[2]))
+	default:
+		p.markNotRoots(dir, top)
+	}
+	return top, inside, nil
+}
+
+// origin returns the URL of the remote named origin of the work tree at dir,
+// "" without one. No dk command changes it. Only a plain answer is kept:
+// a URL, or git's exit 2 for "no such remote".
+func (p *Probe) origin(ctx context.Context, dir string) string {
+	key := filepath.Clean(dir)
+	if known, ok := p.root(dir); ok {
+		key = known.top // the caller may hold another spelling than git prints
+	}
+	if p != nil {
+		p.mu.Lock()
+		url, known := p.origins[key]
+		p.mu.Unlock()
+		if known {
+			return url
+		}
+	}
+	out, err := runGitEnv(ctx, dir, Options{}, "remote", "get-url", "origin")
+	url := strings.TrimSpace(out)
+	var exitErr *exec.ExitError
+	if err != nil {
+		url = ""
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+			return ""
+		}
+	}
+	if p != nil {
+		p.mu.Lock()
+		p.origins[key] = url
+		p.mu.Unlock()
+	}
+	return url
 }
 
 func (p *Probe) knownNotRoot(dir string) bool {
@@ -133,23 +189,23 @@ func (p *Probe) knownNotRoot(dir string) bool {
 	return p.notRoots[filepath.Clean(dir)]
 }
 
-func (p *Probe) rememberRoot(dir, top string) {
+func (p *Probe) rememberRoot(dir, top, common string) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.roots[filepath.Clean(dir)] = filepath.Clean(top)
+	p.roots[filepath.Clean(dir)] = repoRoot{top: filepath.Clean(top), common: common}
 }
 
-func (p *Probe) root(dir string) (string, bool) {
+func (p *Probe) root(dir string) (repoRoot, bool) {
 	if p == nil {
-		return "", false
+		return repoRoot{}, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	top, ok := p.roots[filepath.Clean(dir)]
-	return top, ok
+	known, ok := p.roots[filepath.Clean(dir)]
+	return known, ok
 }
 
 // markNotRoots records dir and every parent below top as "not a work-tree
