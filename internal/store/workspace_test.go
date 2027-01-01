@@ -48,7 +48,7 @@ func TestWorkspaceSyncFastForwardsCleanCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := openWorkspaceForTest(t, dir)
-	if err := ws.Sync(context.Background()); err != nil {
+	if _, err := ws.Sync(context.Background()); err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
 	if got := runGit(t, dir, "show", "HEAD:tickets/remote.txt"); got != "remote\n" {
@@ -63,7 +63,7 @@ func TestWorkspaceSyncRefusesDirtyCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := openWorkspaceForTest(t, dir)
-	if err := ws.Sync(context.Background()); err == nil {
+	if _, err := ws.Sync(context.Background()); err == nil {
 		t.Fatal("Sync accepted a dirty checkout")
 	}
 	if got, _ := os.ReadFile(path); string(got) != "unique local work\n" { // #nosec G304 -- test-controlled temporary path
@@ -84,7 +84,7 @@ func TestWorkspaceSyncRefusesNonFastForward(t *testing.T) {
 	runGit(t, dir, "-c", "user.name=alice", "-c", "user.email=alice@invalid", "commit", "--quiet", "-m", "diverge")
 	before := runGit(t, dir, "rev-parse", "HEAD")
 	ws := openWorkspaceForTest(t, dir)
-	if err := ws.Sync(context.Background()); err == nil {
+	if _, err := ws.Sync(context.Background()); err == nil {
 		t.Fatal("Sync accepted diverged history")
 	}
 	if after := runGit(t, dir, "rev-parse", "HEAD"); after != before {

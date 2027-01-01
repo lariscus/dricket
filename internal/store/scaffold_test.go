@@ -69,6 +69,33 @@ func TestInitLocalDirLikeGitInit(t *testing.T) {
 	}
 }
 
+// A user may ignore a scaffold file everywhere. Git then never has it, and
+// the ticket checkout must still end up empty.
+func TestInitWithAnIgnoredScaffoldFile(t *testing.T) {
+	ignore := filepath.Join(t.TempDir(), "ignore")
+	if err := os.WriteFile(ignore, []byte("README.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+	t.Setenv("GIT_CONFIG_VALUE_0", ignore)
+	dir := filepath.Join(t.TempDir(), "store")
+	files := map[string]string{"dricket.toml": "schema_version = 1\n", "README.md": "# Tickets\n"}
+	if err := Init(context.Background(), initOpts(dir), files); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(gitOut(t, dir, "ls-tree", "--name-only", "main")); len(got) != 1 || got[0] != "dricket.toml" {
+		t.Errorf("main has %v", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
+		t.Errorf("ticket checkout holds %v, %v; want .git alone", entries, err)
+	}
+	if out := gitOut(t, dir, "status", "--porcelain", "--ignored"); strings.TrimSpace(out) != "" {
+		t.Errorf("status = %q", out)
+	}
+}
+
 func TestInitRefusesNonEmptyDir(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

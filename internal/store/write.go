@@ -163,7 +163,13 @@ func (s *Store) Write(ctx context.Context, spec WriteSpec) error {
 			werr.Err = fmt.Errorf("git add: %s", firstLine(stderr))
 			return werr
 		}
-		_, stderr, err := s.git(ctx, "commit", "--quiet", "-m", spec.Message)
+		commitArgs := []string{"commit", "--quiet", "-m", spec.Message}
+		if s.localDir == "" || (s.checkedOut && !spec.PreserveWorktree) {
+			// Git looks after its object store once per write, not twice: the
+			// fetch before or the merge after this commit does it too.
+			commitArgs = append([]string{"-c", "maintenance.auto=false"}, commitArgs...)
+		}
+		_, stderr, err := s.git(ctx, commitArgs...)
 		if err != nil {
 			if strings.Contains(stderr, "nothing to commit") {
 				werr.Outcome = PreconditionFailed
@@ -174,12 +180,14 @@ func (s *Store) Write(ctx context.Context, spec WriteSpec) error {
 			werr.Err = fmt.Errorf("git commit: %s", firstLine(stderr))
 			return werr
 		}
+		s.headSHA = "" // the commit moved HEAD
 		commit, err := s.HeadSHA(ctx)
 		if err != nil {
 			werr.Outcome = MutationFailed
 			werr.Err = fmt.Errorf("read commit id: %w", err)
 			return werr
 		}
+		s.headSHA = commit
 		werr.Commit = commit
 		trace.Phase(fmt.Sprintf("attempt %d: publish", attempt))
 		var publishErr error
@@ -304,10 +312,12 @@ func (s *Store) rng() *rand.Rand {
 	return s.rand
 }
 
-// head adapts the store to the Head interface with a bound context.
+// headAdapter adapts the store to the Head interface with a bound context. It
+// serves one attempt, whose base does not change, so it reads a file once.
 type headAdapter struct {
-	s   *Store
-	ctx context.Context
+	s     *Store
+	ctx   context.Context
+	files map[string]string
 }
 
 func (h headAdapter) Has(path string) (bool, error) {
@@ -315,14 +325,21 @@ func (h headAdapter) Has(path string) (bool, error) {
 }
 
 func (h headAdapter) ReadFile(path string) (string, error) {
-	return h.s.ReadFile(h.ctx, path)
+	if content, ok := h.files[path]; ok {
+		return content, nil
+	}
+	content, err := h.s.ReadFile(h.ctx, path)
+	if err == nil {
+		h.files[path] = content
+	}
+	return content, err
 }
 
 func (h headAdapter) List(prefix string) ([]string, error) {
 	return h.s.List(h.ctx, prefix)
 }
 
-func (s *Store) head(ctx context.Context) Head { return headAdapter{s, ctx} }
+func (s *Store) head(ctx context.Context) Head { return headAdapter{s, ctx, map[string]string{}} }
 
 // worktreeAdapter adapts the working copy directory to Worktree and
 // remembers every file the mutation wrote; exactly those are staged.

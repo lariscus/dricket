@@ -15,3 +15,6 @@ only postponed live under "Later" in specs/roadmap.md, with their trigger.
 | 2026-11-03 | Per-field authorization in the ticket store | Repository writers are trusted collaborators; structural integrity is enforced instead |
 | 2026-11-03 | Parse the human ticket log as a semantic event protocol | Snapshots and Git diffs are authoritative; parsing prose would add a fragile second contract |
 | 2026-11-03 | Blob SHA as a second public ticket-version token | `rev` already provides optimistic concurrency; one public token is sufficient |
+| 2027-01-01 | `git commit --only <path>` instead of `git add` plus `git commit` (R-33) | New files still need `add`, hooks of a remote store see another index, and error messages change |
+| 2027-01-01 | Skip `git clean` or a repeated check before a publication or adoption to save processes (R-33) | They protect against a crashed write and against changes made in between |
+| 2027-01-01 | Fetch configuration and ticket branch in one call (R-33) | The ticket head would be older than the attempt that is checked against it |

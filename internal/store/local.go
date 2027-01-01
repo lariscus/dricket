@@ -16,42 +16,41 @@ import (
 	"strings"
 )
 
-func localWorkingRepository(ctx context.Context, probe *Probe, remote string) (string, bool) {
+// localWorkingRepository returns the root and the common Git directory of a
+// non-bare repository on this machine; ok is false for everything else.
+func localWorkingRepository(ctx context.Context, probe *Probe, remote string) (root, common string, ok bool) {
 	if strings.Contains(remote, "://") || strings.HasPrefix(remote, "git@") {
-		return "", false
+		return "", "", false
 	}
 	abs, err := filepath.Abs(remote)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	if top, ok := probe.root(abs); ok { // discovery already asked git
-		return top, true
+	if known, ok := probe.root(abs); ok { // discovery already asked git
+		return known.top, known.common, true
 	}
-	// One call answers both questions; a bare repository has no work tree,
+	// One call answers all questions; a bare repository has no work tree,
 	// so --show-toplevel fails and the call reads as "not a working repo".
-	out, err := runGitEnv(ctx, abs, Options{}, "rev-parse", "--is-bare-repository", "--show-toplevel")
+	out, err := runGitEnv(ctx, abs, Options{}, "rev-parse", "--is-bare-repository", "--show-toplevel", "--git-common-dir")
 	facts := lines(out)
-	if err != nil || len(facts) != 2 || facts[0] != "false" {
-		return "", false
+	if err != nil || len(facts) != 3 || facts[0] != "false" {
+		return "", "", false
 	}
-	return filepath.Clean(facts[1]), true
+	return filepath.Clean(facts[1]), absoluteFrom(abs, facts[2]), true
+}
+
+// absoluteFrom resolves a path that git printed relative to dir.
+func absoluteFrom(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
 }
 
 func (s *Store) initLocal(ctx context.Context) error {
 	if out, _, err := s.git(ctx, "rev-parse", "--git-common-dir"); err == nil {
-		common := strings.TrimSpace(out)
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(s.dir, common)
-		}
-		selected, selectedErr := runGitEnv(ctx, s.localDir, s.opts, "rev-parse", "--git-common-dir")
-		if selectedErr != nil {
-			return fmt.Errorf("store: resolve local common Git dir: %w", selectedErr)
-		}
-		expected := strings.TrimSpace(selected)
-		if !filepath.IsAbs(expected) {
-			expected = filepath.Join(s.localDir, expected)
-		}
-		if !samePath(common, expected) {
+		common := absoluteFrom(s.dir, strings.TrimSpace(out))
+		if !samePath(common, s.localCommon) {
 			return fmt.Errorf("store: local working copy %s belongs to another repository", s.dir)
 		}
 		return nil
@@ -62,10 +61,8 @@ func (s *Store) initLocal(ctx context.Context) error {
 	if _, err := runGitEnv(ctx, s.localDir, s.opts, "rev-parse", "--verify", ref+"^{commit}"); err == nil {
 		base = ref
 	}
-	if _, err := runGitEnv(ctx, s.localDir, s.opts,
-		"-c", "core.hooksPath="+s.hooksPath,
-		"worktree", "add", "--quiet", "--detach", s.dir, base); err != nil {
-		return fmt.Errorf("store: add local worktree: %w", err)
+	if err := s.addLocalWorktree(ctx, base); err != nil {
+		return err
 	}
 	if base == "HEAD" {
 		return s.resetLocalEmpty(ctx)
@@ -73,28 +70,74 @@ func (s *Store) initLocal(ctx context.Context) error {
 	return nil
 }
 
+// addLocalWorktree registers the private worktree in the source repository.
+// If its folder was deleted while the registration stayed, git refuses the
+// add; then only this store's own stale registration is removed and the add
+// is tried once more. A locked registration, or any other failure, is
+// returned with git's message.
+func (s *Store) addLocalWorktree(ctx context.Context, base string) error {
+	add := func() (string, error) {
+		return runGitEnv(ctx, s.localDir, s.opts,
+			"-c", "core.hooksPath="+s.hooksPath,
+			"worktree", "add", "--quiet", "--detach", s.dir, base)
+	}
+	out, err := add()
+	if err != nil && strings.Contains(out, "missing but already registered worktree") {
+		// git counts an empty folder as missing; os.Remove deletes only an
+		// empty one, so a folder with content is never touched here.
+		if rmErr := os.Remove(s.dir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("store: clear stale local worktree folder: %w", rmErr)
+		}
+		if rmOut, rmErr := runGitEnv(ctx, s.localDir, s.opts, "worktree", "remove", s.dir); rmErr != nil {
+			return fmt.Errorf("store: clear stale local worktree registration: %s: %w", gitMessage(rmOut), rmErr)
+		}
+		out, err = add()
+	}
+	if err != nil {
+		return fmt.Errorf("store: add local worktree: %s: %w", gitMessage(out), err)
+	}
+	return nil
+}
+
+// gitMessage is git's output on one line, long enough to keep the full
+// message with a deep Windows path (firstLine stops at 200 characters).
+func gitMessage(out string) string {
+	msg := strings.Join(lines(out), "; ")
+	if len(msg) > 1000 {
+		msg = msg[:1000]
+	}
+	return msg
+}
+
 func (s *Store) refreshLocal(ctx context.Context) error {
 	ref := "refs/heads/" + s.opts.branch()
-	if err := s.captureLocalDirty(ctx, ref); err != nil {
+	// Where the ticket branch is checked out, the worktree list names its
+	// commit too. It is read before the dirty paths: a publisher that finishes
+	// in between makes this base old, and the publication refuses an old base.
+	base, err := s.captureLocalDirty(ctx, ref)
+	if err != nil {
 		return err
 	}
-	out, _, err := s.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
-	if err != nil {
-		s.hasRef = false
-		s.baseSHA = ""
-		return s.resetLocalEmpty(ctx)
+	if base == "" {
+		out, _, err := s.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
+		if err != nil {
+			s.hasRef = false
+			s.baseSHA = ""
+			return s.resetLocalEmpty(ctx)
+		}
+		base = strings.TrimSpace(out)
 	}
-	s.baseSHA = strings.TrimSpace(out)
+	s.baseSHA = base
 	s.hasRef = true
-	if _, _, err := s.git(ctx, "reset", "--hard", "--quiet", s.baseSHA); err != nil {
+	// Like reset --hard, and it detaches a HEAD that an empty start left on a
+	// private ref.
+	if _, _, err := s.git(ctx, "checkout", "--force", "--detach", "--quiet", s.baseSHA); err != nil {
 		return errorsNew("reset to local head", err)
-	}
-	if _, _, err := s.git(ctx, "checkout", "--detach", "--quiet", "HEAD"); err != nil {
-		return errorsNew("detach local worktree", err)
 	}
 	if _, _, err := s.git(ctx, "clean", "-fdq"); err != nil {
 		return errorsNew("clean local private worktree", err)
 	}
+	s.headSHA = s.baseSHA
 	return nil
 }
 
@@ -122,21 +165,24 @@ var (
 	errLockBusy         = errors.New("local publication lock is busy")
 )
 
-func (s *Store) captureLocalDirty(ctx context.Context, ref string) error {
+// captureLocalDirty remembers the dirty paths of the checkout that has the
+// ticket branch and returns the branch's commit; "" when no checkout has it.
+func (s *Store) captureLocalDirty(ctx context.Context, ref string) (string, error) {
 	s.localDirty = nil
-	checkout, checkedOut, err := s.localTicketCheckout(ctx, ref)
+	checkout, head, checkedOut, err := s.localTicketCheckout(ctx, ref)
+	s.checkedOut = checkedOut
 	if err != nil || !checkedOut {
-		return err
+		return "", err
 	}
 	paths, err := (&Workspace{dir: checkout}).dirtyPaths(ctx)
 	if err != nil {
-		return fmt.Errorf("read local checkout status: %w", err)
+		return "", fmt.Errorf("read local checkout status: %w", err)
 	}
 	s.localDirty = make(map[string]bool, len(paths))
 	for _, path := range paths {
 		s.localDirty[path] = true
 	}
-	return nil
+	return head, nil
 }
 
 func lockGitRepository(ctx context.Context, dir string) (func(), bool, error) {
@@ -144,7 +190,11 @@ func lockGitRepository(ctx context.Context, dir string) (func(), bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("find local Git lock directory: %w", err)
 	}
-	common := strings.TrimSpace(out)
+	return lockGitDir(strings.TrimSpace(out))
+}
+
+// lockGitDir takes the publication lock in a common Git directory.
+func lockGitDir(common string) (func(), bool, error) {
 	if err := os.MkdirAll(common, 0o750); err != nil {
 		return nil, false, err
 	}
@@ -162,12 +212,8 @@ func lockGitRepository(ctx context.Context, dir string) (func(), bool, error) {
 	return func() { _ = file.Close() }, false, nil
 }
 
-func (s *Store) lockLocalPublication(ctx context.Context) (func(), bool, error) {
-	return lockGitRepository(ctx, s.dir)
-}
-
 func (s *Store) publishLocal(ctx context.Context, candidate, base string, preserve bool) (bool, error) {
-	release, busy, err := s.lockLocalPublication(ctx)
+	release, busy, err := lockGitDir(s.localCommon)
 	if err != nil {
 		return false, err
 	}
@@ -177,7 +223,7 @@ func (s *Store) publishLocal(ctx context.Context, candidate, base string, preser
 	defer release()
 
 	ref := "refs/heads/" + s.opts.branch()
-	checkout, checkedOut, err := s.localTicketCheckout(ctx, ref)
+	checkout, _, checkedOut, err := s.localTicketCheckout(ctx, ref)
 	if err != nil {
 		return false, err
 	}
@@ -218,22 +264,29 @@ func (s *Store) localDirtyConflict(ctx context.Context, candidate, base, output 
 	return false
 }
 
-func (s *Store) localTicketCheckout(ctx context.Context, ref string) (string, bool, error) {
+// localTicketCheckout finds the worktree that has ref checked out and the
+// commit it is on; head is "" while the branch has no commit.
+func (s *Store) localTicketCheckout(ctx context.Context, ref string) (dir, head string, ok bool, err error) {
 	out, _, err := s.git(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
-		return "", false, fmt.Errorf("list worktrees: %w", err)
+		return "", "", false, fmt.Errorf("list worktrees: %w", err)
 	}
-	var current string
 	for _, line := range strings.Split(out, "\n") {
 		if path, ok := strings.CutPrefix(line, "worktree "); ok {
-			current = path
+			dir, head = path, ""
 			continue
 		}
-		if line == "branch "+ref && current != "" {
-			return filepath.Clean(current), true, nil
+		if sha, ok := strings.CutPrefix(line, "HEAD "); ok {
+			if strings.Trim(sha, "0") != "" { // all zeros: no commit yet
+				head = sha
+			}
+			continue
+		}
+		if line == "branch "+ref && dir != "" {
+			return filepath.Clean(dir), head, true, nil
 		}
 	}
-	return "", false, nil
+	return "", "", false, nil
 }
 
 func localPublicationRace(output string) bool {
@@ -265,14 +318,6 @@ func (s *Store) reconcileLocal(ctx context.Context, candidate string) (bool, err
 		return false, nil
 	}
 	return false, err
-}
-
-func (s *Store) configFileLocal(ctx context.Context, name string) ([]byte, error) {
-	out, _, err := s.readGit(ctx, "show", "refs/heads/main:"+name)
-	if err != nil {
-		return nil, nil
-	}
-	return []byte(out), nil
 }
 
 func ensureEmptyHooks(dataDir string) (string, error) {

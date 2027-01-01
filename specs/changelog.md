@@ -58,10 +58,47 @@ top-level CHANGELOG.md and are written at release time from this file.
 - Windows long paths and a valid default config with custom stages (R-30,
   R-31, owner requests; Drey R-27): git calls carry `core.longpaths=true`;
   `dk init` no longer writes `[transitions.agent]` — handed over 2026-11-05
+- Stale private worktree registration heals itself (R-37, owner request
+  from Drey ticket work) — handed over 2026-11-20
 - Documents and their locks (R-32, owner request): `dk doc lock, extend,
   release, publish, sync, resolve`; ADR-0015 — handed over 2026-12-31
+- Fewer git processes per command (R-33, owner request): same behaviour,
+  claim 19 → 15, new 21 → 16, sync 11 → 5, commit 36 → 25 on a local store —
+  handed over 2027-01-01
 
 ## Shipped
+
+### R-33 Fewer git processes per command (2027-01-01)
+
+Output, exit codes, error messages, commits and the write protocol are
+unchanged. Processes that dk starts, before → after:
+
+| Command | local store | bare remote |
+|---|---|---|
+| init | 7 → 6 | 10 |
+| new | 21 → 16 | 20 → 17 |
+| list | 5 | 9 → 8 |
+| show | 4 | 8 → 7 |
+| claim, comment, note, status change | 19 → 15 | 16 → 15 |
+| sync | 11 → 5 | 16 → 9 |
+| commit | 36 → 25 | 31 → 23 |
+
+- One answer per command for facts that no dk command changes: work-tree root,
+  common Git directory, URL of `origin`. Refs, HEAD, the index, files and the
+  configuration are asked each time they decide something.
+- One call for several questions: `worktree list` also names the base of a
+  local attempt; `checkout --force --detach` replaces `reset --hard` and
+  `checkout --detach`; `symbolic-ref` also tells whether the private clone
+  exists; `status --porcelain=v2 --branch` gives dirty paths and branch;
+  `prefixes.toml` and `dricket.toml` come from one `cat-file --batch`.
+- A write reads a file of its unchanging base once and remembers the id of the
+  commit it made.
+- `git maintenance --auto` runs once per write, started by the merge or the
+  ticket fetch, no longer by the commit and the configuration fetch as well.
+- Tests: process counts of the write commands; a write after a crashed one;
+  the base with the branch checked out, elsewhere and without a commit; repair
+  of a private clone; `HeadSHA` against git; configuration files read together;
+  `status` against the first porcelain format; an ignored scaffold file.
 
 ### R-32 Documents in an ordinary checkout, and their locks (2026-12-31)
 
@@ -75,6 +112,25 @@ Tests: format and reach of locks; publish and sync beside unpublished text;
 conflict, resolve and a version that changed again; death after the push;
 folder move with a lock in it; line ends; own commits; server gone; three
 people at once for locks and texts; the command line.
+
+### R-37 Stale private worktree registration heals itself (2026-11-20)
+Owner request: every write to a local store failed with `store: add local
+worktree: exit status 128` after the private worktree folder in the data dir
+had been deleted while the source repository still listed it (git: "missing
+but already registered worktree").
+
+- Behaviour: when `git worktree add` refuses for exactly that reason, dk
+  removes the empty placeholder folder (`os.Remove`, never a folder with
+  content) and only its own registration (`git worktree remove <private dir>`),
+  then adds once more. It does not run `git worktree prune`, which would also
+  clear the user's other stale registrations (for example a worktree on an
+  unmounted drive), and not `add -f`, which could hide a real conflict. A
+  locked registration stays and is reported.
+- Errors from `worktree add` now carry git's message on one line (up to 1000
+  characters, so deep Windows paths stay whole) instead of a bare exit status.
+- No protocol, on-disk, exit-code or JSON change.
+- Tests: `TestLocalWriteHealsStaleWorktreeRegistration` (red before the
+  change), `TestLocalWriteKeepsLockedWorktreeAndReportsGit`.
 
 ### Repository move to the lariscus organization (2026-11-11)
 Module path, imports and links moved from `github.com/HenrikPuls/dricket`

@@ -162,6 +162,42 @@ func TestReadProcessBudget(t *testing.T) {
 	_ = dir
 }
 
+// TestWriteProcessBudget pins R-33 for a local store with the ticket branch
+// checked out. Each extra process costs every call of a frontend. The line
+// ending setting is fixed: with core.autocrlf a write right after `dk commit`
+// needs further attempts (R-36), and this budget is that of one attempt.
+func TestWriteProcessBudget(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "false")
+	dir := traceStore(t, 1)
+	for _, c := range []struct {
+		max  int
+		args []string
+	}{
+		{16, []string{"add", "-m", "second", "--unclaimed"}},
+		{15, []string{"claim", "app-1", "--size", "S"}},
+		{15, []string{"comment", "app-2", "-m", "hello"}},
+		{5, []string{"sync"}},
+		{25, []string{"commit", "app-1"}},
+		{15, []string{"release", "app-1", "--stage", "review", "-m", "done"}},
+	} {
+		if c.args[0] == "commit" {
+			file := filepath.Join(dir, "tickets", "app", "0000", "app-1", "ticket.md")
+			text, err := os.ReadFile(file) // #nosec G304 -- test store
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, append(text, "more\n"...), 0o600); err != nil { // #nosec G703 -- test store
+				t.Fatal(err)
+			}
+		}
+		if got := readProcesses(t, c.args...); got > c.max {
+			t.Errorf("dk %s started %d git processes; want at most %d", c.args[0], got, c.max)
+		}
+	}
+}
+
 // TestParallelReadsDoNotFail is the regression test of the parallel-read
 // failure (`reset to local head: exit status 128`): several real dk processes
 // read one store at the same time, repeatedly. DK_TEST_BIN selects a binary
