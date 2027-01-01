@@ -7,7 +7,7 @@ the items below; milestone numbers are not used.
 
 ## Now
 
-(nothing — see ## Later)
+- R-33 Fewer `git` processes per command with unchanged behaviour: facts asked twice in one command, and questions one call can answer (owner request).
 
 ## Later
 - R-21 `add` from a complete document (stage, extension fields, body in one commit) — owner request, follow-up of `put`; the name `add -F` is taken by the description file, so it needs another flag.
