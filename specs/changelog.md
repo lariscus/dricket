@@ -58,6 +58,8 @@ top-level CHANGELOG.md and are written at release time from this file.
 - Windows long paths and a valid default config with custom stages (R-30,
   R-31, owner requests; Drey R-27): git calls carry `core.longpaths=true`;
   `dk init` no longer writes `[transitions.agent]` — handed over 2026-11-05
+- Stale private worktree registration heals itself (R-37, owner request
+  from Drey ticket work) — handed over 2026-11-20
 - Documents and their locks (R-32, owner request): `dk doc lock, extend,
   release, publish, sync, resolve`; ADR-0015 — handed over 2026-12-31
 - Fewer git processes per command (R-33, owner request): same behaviour,
@@ -110,6 +112,25 @@ Tests: format and reach of locks; publish and sync beside unpublished text;
 conflict, resolve and a version that changed again; death after the push;
 folder move with a lock in it; line ends; own commits; server gone; three
 people at once for locks and texts; the command line.
+
+### R-37 Stale private worktree registration heals itself (2026-11-20)
+Owner request: every write to a local store failed with `store: add local
+worktree: exit status 128` after the private worktree folder in the data dir
+had been deleted while the source repository still listed it (git: "missing
+but already registered worktree").
+
+- Behaviour: when `git worktree add` refuses for exactly that reason, dk
+  removes the empty placeholder folder (`os.Remove`, never a folder with
+  content) and only its own registration (`git worktree remove <private dir>`),
+  then adds once more. It does not run `git worktree prune`, which would also
+  clear the user's other stale registrations (for example a worktree on an
+  unmounted drive), and not `add -f`, which could hide a real conflict. A
+  locked registration stays and is reported.
+- Errors from `worktree add` now carry git's message on one line (up to 1000
+  characters, so deep Windows paths stay whole) instead of a bare exit status.
+- No protocol, on-disk, exit-code or JSON change.
+- Tests: `TestLocalWriteHealsStaleWorktreeRegistration` (red before the
+  change), `TestLocalWriteKeepsLockedWorktreeAndReportsGit`.
 
 ### Repository move to the lariscus organization (2026-11-11)
 Module path, imports and links moved from `github.com/HenrikPuls/dricket`

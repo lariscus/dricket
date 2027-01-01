@@ -322,3 +322,71 @@ func TestBarePathStoreKeepsPushMode(t *testing.T) {
 		t.Errorf("origin = %q; want %q", got, bare)
 	}
 }
+
+// openLocalWriter opens a local store on dir whose private worktree lives
+// below dataDir, so a test can reopen the same private worktree.
+func openLocalWriter(t *testing.T, dir, dataDir string) *Store {
+	t.Helper()
+	return openStore(t, dir, "local-heal", func(o *Options) { o.DataDir = dataDir })
+}
+
+// R-32: a private worktree folder deleted on disk while the source repo still
+// registers it must not block writes; the stale registration is cleared.
+func TestLocalWriteHealsStaleWorktreeRegistration(t *testing.T) {
+	ctx := context.Background()
+	dir := initDiscoveryStore(t, "tickets")
+	dataDir := t.TempDir()
+	first := openLocalWriter(t, dir, dataDir)
+	if err := first.Write(ctx, writeFileSpec("tickets/app/0000/app-1/ticket.md", "one", nil)); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	private := first.Dir()
+	_ = first.Close()
+	if err := os.RemoveAll(private); err != nil {
+		t.Fatalf("delete private worktree: %v", err)
+	}
+	if !strings.Contains(runGit(t, dir, "worktree", "list", "--porcelain"), "prunable") {
+		t.Fatalf("setup: registration of the deleted private worktree is not prunable")
+	}
+
+	second := openLocalWriter(t, dir, dataDir)
+	if err := second.Write(ctx, writeFileSpec("tickets/app/0000/app-2/ticket.md", "two", nil)); err != nil {
+		t.Fatalf("write after deleting the private worktree: %v", err)
+	}
+	if got := runGit(t, dir, "show", "tickets:tickets/app/0000/app-2/ticket.md"); got != "two" {
+		t.Errorf("ticket branch content = %q; want two", got)
+	}
+	if strings.Contains(runGit(t, dir, "worktree", "list", "--porcelain"), "prunable") {
+		t.Errorf("stale registration survived the heal")
+	}
+}
+
+// R-32: a deliberately locked registration is not cleared, and the error
+// carries git's own message instead of a bare exit status.
+func TestLocalWriteKeepsLockedWorktreeAndReportsGit(t *testing.T) {
+	ctx := context.Background()
+	dir := initDiscoveryStore(t, "tickets")
+	dataDir := t.TempDir()
+	first := openLocalWriter(t, dir, dataDir)
+	if err := first.Write(ctx, writeFileSpec("tickets/app/0000/app-1/ticket.md", "one", nil)); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	private := first.Dir()
+	_ = first.Close()
+	runGit(t, dir, "worktree", "lock", "--reason", "on removable media", private)
+	if err := os.RemoveAll(private); err != nil {
+		t.Fatalf("delete private worktree: %v", err)
+	}
+
+	second := openLocalWriter(t, dir, dataDir)
+	err := second.Write(ctx, writeFileSpec("tickets/app/0000/app-2/ticket.md", "two", nil))
+	if err == nil {
+		t.Fatalf("write succeeded over a locked registration")
+	}
+	if !strings.Contains(err.Error(), "locked") {
+		t.Errorf("error %q does not carry git's message", err)
+	}
+	if !strings.Contains(runGit(t, dir, "worktree", "list", "--porcelain"), "locked") {
+		t.Errorf("locked registration was removed")
+	}
+}
