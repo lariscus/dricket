@@ -560,7 +560,7 @@ anybody may take it over, and the next `doc lock` of anybody removes it.
 | `doc lock <file> [--below] [--for 1h]` | 11 somebody holds it, one above it, or with `--below` one under it |
 | `doc extend <file> [--for 1h]` | 13 it was taken over or is gone |
 | `doc release <file>...` | 11 one of them is somebody else's; then none is released |
-| `doc publish [paths] -m "..." [--unique <field>]` | 11 a file is locked by somebody else, 12 a file changed on both sides, a `<field>` value is taken, or own commits are not pushed |
+| `doc publish [paths] -m "..." [--unique <field> [--among <path>]]` | 11 a file is locked by somebody else, 12 a file changed on both sides, a `<field>` value is taken, or own commits are not pushed |
 | `doc sync` | none: conflicts are data |
 | `doc resolve <file> --published <id>` | 12 it changed again since |
 
@@ -577,7 +577,9 @@ conflict nothing comes in. `git cat-file -p <id>` gives the other version;
 after the user has decided, `resolve` names the version they saw.
 
 `--unique id` refuses a new document whose front matter has an `id` that
-another published document under the same paths has already.
+another published document under the same paths has already. `--among <path>`,
+repeatable, compares with the documents under those paths instead, so that one
+named file can be published and still be compared with its whole folder.
 
 ## Environment
 

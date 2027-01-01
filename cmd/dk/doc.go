@@ -24,7 +24,8 @@ branch are used, no ticket store is needed.
   doc lock <file>      take the lock, or extend your own (--below, --for)
   doc extend <file>    move the end of a lock you still hold (--for)
   doc release <files>  give locks back, several as one commit
-  doc publish [paths]  publish your changes there as one commit (-m, --unique)
+  doc publish [paths]  publish your changes there as one commit (-m, --unique,
+                       --among)
   doc sync             bring in what others published, report changes and locks
   doc resolve <file>   your text stands against the version you saw (--published)`
 
@@ -34,6 +35,7 @@ func newDocFlagSet() *flag.FlagSet {
 	fs.Duration("for", service.DocLease, "lock, extend: how long from now, up to 72h")
 	fs.String("m", "", "publish: commit message")
 	fs.String("unique", "", "publish: front matter field no two documents may share")
+	fs.Var(new(repeatable), "among", "publish: with --unique, compare with the documents under this path instead (repeatable)")
 	fs.String("published", "", "resolve: id of the published version you saw, empty if it was deleted")
 	return fs
 }
@@ -50,7 +52,7 @@ func runDoc(e *env, args []string) (any, *cliError) {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	allowed, ok := map[string]string{
-		"lock": "below for", "extend": "for", "release": "", "publish": "m unique", "sync": "", "resolve": "published",
+		"lock": "below for", "extend": "for", "release": "", "publish": "m unique among", "sync": "", "resolve": "published",
 	}[action]
 	if !ok {
 		return nil, usageError("doc: expected lock, extend, release, publish, sync or resolve")
@@ -64,6 +66,9 @@ func runDoc(e *env, args []string) (any, *cliError) {
 	case "publish":
 		if stringFlag(fs, "m") == "" {
 			return nil, usageError("doc publish: -m <message> is required")
+		}
+		if given["among"] && stringFlag(fs, "unique") == "" {
+			return nil, usageError("doc publish: --among needs --unique <field>")
 		}
 		if len(rest) == 0 {
 			rest = []string{"."}
@@ -88,6 +93,10 @@ func runDoc(e *env, args []string) (any, *cliError) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	files, cerr := repoPaths(ctx, rest)
+	if cerr != nil {
+		return nil, cerr
+	}
+	among, cerr := repoPaths(ctx, stringsFlag(fs, "among"))
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -133,7 +142,7 @@ func runDoc(e *env, args []string) (any, *cliError) {
 		}
 		return map[string]any{"path": targets[0], "paths": targets}, nil
 	case "publish":
-		res, err := d.Publish(ctx, stringFlag(fs, "m"), stringFlag(fs, "unique"), files)
+		res, err := d.Publish(ctx, stringFlag(fs, "m"), service.Unique{Field: stringFlag(fs, "unique"), Among: among}, files)
 		if err != nil {
 			return nil, wrapErr(err)
 		}
