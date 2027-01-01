@@ -74,22 +74,28 @@ func (s *Store) initLocal(ctx context.Context) error {
 
 func (s *Store) refreshLocal(ctx context.Context) error {
 	ref := "refs/heads/" + s.opts.branch()
-	if err := s.captureLocalDirty(ctx, ref); err != nil {
+	// Where the ticket branch is checked out, the worktree list names its
+	// commit too. It is read before the dirty paths: a publisher that finishes
+	// in between makes this base old, and the publication refuses an old base.
+	base, err := s.captureLocalDirty(ctx, ref)
+	if err != nil {
 		return err
 	}
-	out, _, err := s.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
-	if err != nil {
-		s.hasRef = false
-		s.baseSHA = ""
-		return s.resetLocalEmpty(ctx)
+	if base == "" {
+		out, _, err := s.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
+		if err != nil {
+			s.hasRef = false
+			s.baseSHA = ""
+			return s.resetLocalEmpty(ctx)
+		}
+		base = strings.TrimSpace(out)
 	}
-	s.baseSHA = strings.TrimSpace(out)
+	s.baseSHA = base
 	s.hasRef = true
-	if _, _, err := s.git(ctx, "reset", "--hard", "--quiet", s.baseSHA); err != nil {
+	// Like reset --hard, and it detaches a HEAD that an empty start left on a
+	// private ref.
+	if _, _, err := s.git(ctx, "checkout", "--force", "--detach", "--quiet", s.baseSHA); err != nil {
 		return errorsNew("reset to local head", err)
-	}
-	if _, _, err := s.git(ctx, "checkout", "--detach", "--quiet", "HEAD"); err != nil {
-		return errorsNew("detach local worktree", err)
 	}
 	if _, _, err := s.git(ctx, "clean", "-fdq"); err != nil {
 		return errorsNew("clean local private worktree", err)
@@ -121,21 +127,23 @@ var (
 	errLockBusy         = errors.New("local publication lock is busy")
 )
 
-func (s *Store) captureLocalDirty(ctx context.Context, ref string) error {
+// captureLocalDirty remembers the dirty paths of the checkout that has the
+// ticket branch and returns the branch's commit; "" when no checkout has it.
+func (s *Store) captureLocalDirty(ctx context.Context, ref string) (string, error) {
 	s.localDirty = nil
-	checkout, checkedOut, err := s.localTicketCheckout(ctx, ref)
+	checkout, head, checkedOut, err := s.localTicketCheckout(ctx, ref)
 	if err != nil || !checkedOut {
-		return err
+		return "", err
 	}
 	paths, err := (&Workspace{dir: checkout}).dirtyPaths(ctx)
 	if err != nil {
-		return fmt.Errorf("read local checkout status: %w", err)
+		return "", fmt.Errorf("read local checkout status: %w", err)
 	}
 	s.localDirty = make(map[string]bool, len(paths))
 	for _, path := range paths {
 		s.localDirty[path] = true
 	}
-	return nil
+	return head, nil
 }
 
 func lockGitRepository(ctx context.Context, dir string) (func(), bool, error) {
@@ -176,7 +184,7 @@ func (s *Store) publishLocal(ctx context.Context, candidate, base string, preser
 	defer release()
 
 	ref := "refs/heads/" + s.opts.branch()
-	checkout, checkedOut, err := s.localTicketCheckout(ctx, ref)
+	checkout, _, checkedOut, err := s.localTicketCheckout(ctx, ref)
 	if err != nil {
 		return false, err
 	}
@@ -217,22 +225,29 @@ func (s *Store) localDirtyConflict(ctx context.Context, candidate, base, output 
 	return false
 }
 
-func (s *Store) localTicketCheckout(ctx context.Context, ref string) (string, bool, error) {
+// localTicketCheckout finds the worktree that has ref checked out and the
+// commit it is on; head is "" while the branch has no commit.
+func (s *Store) localTicketCheckout(ctx context.Context, ref string) (dir, head string, ok bool, err error) {
 	out, _, err := s.git(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
-		return "", false, fmt.Errorf("list worktrees: %w", err)
+		return "", "", false, fmt.Errorf("list worktrees: %w", err)
 	}
-	var current string
 	for _, line := range strings.Split(out, "\n") {
 		if path, ok := strings.CutPrefix(line, "worktree "); ok {
-			current = path
+			dir, head = path, ""
 			continue
 		}
-		if line == "branch "+ref && current != "" {
-			return filepath.Clean(current), true, nil
+		if sha, ok := strings.CutPrefix(line, "HEAD "); ok {
+			if strings.Trim(sha, "0") != "" { // all zeros: no commit yet
+				head = sha
+			}
+			continue
+		}
+		if line == "branch "+ref && dir != "" {
+			return filepath.Clean(dir), head, true, nil
 		}
 	}
-	return "", false, nil
+	return "", "", false, nil
 }
 
 func localPublicationRace(output string) bool {
