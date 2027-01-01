@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/lariscus/dricket/internal/trace"
 )
 
 // status reads Git's second porcelain format because it names the branch too.
@@ -151,6 +154,33 @@ func TestProbeKeepsOnlyCertainOrigins(t *testing.T) {
 	runGit(t, dir, "config", "url.https://host.invalid/.insteadOf", "short:")
 	if got := NewProbe().origin(ctx, dir); got != "https://host.invalid/store.git" {
 		t.Errorf("origin = %q; want it rewritten by insteadOf", got)
+	}
+}
+
+// The caller's spelling of a path differs from the one git prints (8.3 names
+// on Windows, /var on macOS). Discovery and checkout must still share answers.
+func TestProbeSharesAcrossSpellings(t *testing.T) {
+	ctx := context.Background()
+	dir := initDiscoveryStore(t, "tickets")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	trace.Enable(time.Now())
+	defer trace.Disable()
+	probe := NewProbe()
+	ws, err := OpenWorkspaceWith(ctx, probe, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := InspectRootWith(ctx, probe, link); err != nil || !ok {
+		t.Fatalf("discovery through the link: %v, %v", ok, err)
+	}
+	if _, _, err := ws.RemoteBranch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := gitProcesses(t); n != 4 {
+		t.Errorf("started %d git processes; want 4 (rev-parse, config, origin, HEAD)", n)
 	}
 }
 

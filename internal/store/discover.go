@@ -151,10 +151,13 @@ func (p *Probe) inspect(ctx context.Context, dir string) (top string, inside boo
 // "" without one. No dk command changes it. Only a plain answer is kept:
 // a URL, or git's exit 2 for "no such remote".
 func (p *Probe) origin(ctx context.Context, dir string) string {
-	dir = filepath.Clean(dir)
+	key := filepath.Clean(dir)
+	if known, ok := p.root(dir); ok {
+		key = known.top // the caller may hold another spelling than git prints
+	}
 	if p != nil {
 		p.mu.Lock()
-		url, known := p.origins[dir]
+		url, known := p.origins[key]
 		p.mu.Unlock()
 		if known {
 			return url
@@ -171,7 +174,7 @@ func (p *Probe) origin(ctx context.Context, dir string) string {
 	}
 	if p != nil {
 		p.mu.Lock()
-		p.origins[dir] = url
+		p.origins[key] = url
 		p.mu.Unlock()
 	}
 	return url
