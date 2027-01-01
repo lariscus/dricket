@@ -80,17 +80,16 @@ func initDir(ctx context.Context, opts Options, files map[string]string, dir str
 	if err := run("symbolic-ref", "HEAD", "refs/heads/"+opts.branch()); err != nil {
 		return err
 	}
-	if err := run("rm", "-rf", "--cached", "--ignore-unmatch", "-q", "."); err != nil {
+	// Empties the index and the folder; main has the files.
+	if err := run("rm", "-rf", "--ignore-unmatch", "-q", "."); err != nil {
 		return err
 	}
 	if err := run("-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "dricket: seed the ticket branch"); err != nil {
 		return err
 	}
-	if err := run("reset", "--quiet", "--hard"); err != nil {
-		return err
-	}
 	for name := range files {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		// A file that the user's own ignore rules kept out of Git is still here.
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("init: remove scaffold from ticket checkout: %w", err)
 		}
 	}
