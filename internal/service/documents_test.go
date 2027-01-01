@@ -113,7 +113,7 @@ func (p *person) lock(file string, below bool) error {
 
 func (p *person) publish(unique string) (res PublishResult, err error) {
 	err = p.with(func(d *Documents) error {
-		res, err = d.Publish(context.Background(), "edit by "+p.name, unique, []string{"."})
+		res, err = d.Publish(context.Background(), "edit by "+p.name, Unique{Field: unique}, []string{"."})
 		return err
 	})
 	return res, err
@@ -366,6 +366,32 @@ func TestDocumentsUniqueField(t *testing.T) {
 	mara.write("a/moved.md", "---\nid: C-41\n---\n")
 	_, err = mara.publish("id")
 	mara.must(err)
+}
+
+func TestDocumentsUniqueAmongOthers(t *testing.T) {
+	team := docsTeam(t, "mara", "jon")
+	mara, jon := team[0], team[1]
+	mara.write("a/one.md", "---\nid: C-41\n---\n")
+	_, err := mara.publish("id")
+	mara.must(err)
+	named := func(among ...string) (res PublishResult, err error) {
+		err = jon.with(func(d *Documents) error {
+			res, err = d.Publish(context.Background(), "one file", Unique{Field: "id", Among: among}, []string{"b/two.md"})
+			return err
+		})
+		return res, err
+	}
+	// Only the named file goes up, and its number is compared with the folders.
+	jon.write("b/two.md", "---\nid: C-41\n---\n")
+	jon.write(docHold, "saved a moment ago\n")
+	_, err = named("a", "b")
+	jon.refused(err, KindConflict)
+	jon.write("b/two.md", "---\nid: C-42\n---\n")
+	res, err := named("a", "b")
+	jon.must(err)
+	if strings.Join(res.Paths, " ") != "b/two.md" || strings.Join(res.Changed, " ") != docHold {
+		t.Fatalf("published %v, still changed %v", res.Paths, res.Changed)
+	}
 }
 
 func TestDocumentsLeaveOwnCommitsAlone(t *testing.T) {

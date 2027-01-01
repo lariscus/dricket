@@ -233,12 +233,19 @@ func within(p string, folders []string) bool {
 	return false
 }
 
+// Unique names a front matter field that no two documents may share, "" for
+// none. Among are the folders whose documents count, by default those that are
+// published.
+type Unique struct {
+	Field string
+	Among []string
+}
+
 // Publish publishes everything the user changed in the given files or
 // folders as one commit, all or nothing, then brings in what others
-// published. No lock is needed, but nobody else may hold one. unique names a
-// front matter field that no two documents there may share, "" for none.
-// Without a remote it is a commit in the repository.
-func (d *Documents) Publish(ctx context.Context, message, unique string, folders []string) (PublishResult, error) {
+// published. No lock is needed, but nobody else may hold one. Without a remote
+// it is a commit in the repository.
+func (d *Documents) Publish(ctx context.Context, message string, unique Unique, folders []string) (PublishResult, error) {
 	res := PublishResult{Paths: []string{}}
 	var err error
 	res.Published, err = d.Docs.Commit(ctx, message, true, func(st *store.State) ([]store.Edit, error) {
@@ -271,8 +278,12 @@ func (d *Documents) Publish(ctx context.Context, message, unique string, folders
 			edits = append(edits, store.Edit{Path: p, Version: st.Local[p]})
 			res.Paths = append(res.Paths, p)
 		}
-		if unique != "" {
-			if err := d.unique(ctx, st, unique, folders, res.Paths); err != nil {
+		if unique.Field != "" {
+			among := unique.Among
+			if len(among) == 0 {
+				among = folders
+			}
+			if err := d.unique(ctx, st, unique.Field, among, res.Paths); err != nil {
 				return nil, err
 			}
 		}

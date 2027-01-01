@@ -67,8 +67,22 @@ top-level CHANGELOG.md and are written at release time from this file.
   handed over 2027-01-01
 - Several document locks given back at once (R-39, owner request): `dk doc
   release <file>...` — handed over 2027-01-01
+- One document published by name, its number compared with whole folders
+  (R-40, owner request): `dk doc publish --unique <field> --among <path>` —
+  handed over 2027-01-01
 
 ## Shipped
+
+### R-40 A number compared with more than is published (2027-01-01)
+
+`dk doc publish --unique id` compared a new document only with those under the
+paths it publishes. A program that uploads one named file had to choose: name
+the file and miss a number taken elsewhere, or name the folder and take along
+whatever else was saved there a moment ago. `--among <path>`, repeatable, says
+what the number is compared with; the paths still say what goes up. Without it
+nothing changed.
+Tests: the named file alone goes up and is refused for a number taken in
+another folder; the command line.
 
 ### R-39 Several document locks given back in one commit (2027-01-01)
 

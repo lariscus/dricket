@@ -75,6 +75,11 @@ func TestDocCommandsInACheckout(t *testing.T) {
 	if st.Published == "" || !st.Current || len(st.Paths) != 1 || st.Paths[0] != "notes/hold.md" || len(st.Locks) != 1 || st.Conflicts == nil {
 		t.Fatalf("publish = %+v", st)
 	}
+	write("three\n")
+	run(&st, "publish", "-m", "Change it again", "--unique", "id", "--among", ".", "--among", "../elsewhere", "hold.md")
+	if len(st.Paths) != 1 {
+		t.Fatalf("publish among = %+v", st)
+	}
 	run(&l, "lock", "other.md")
 	var gone struct {
 		Path  string
@@ -92,6 +97,7 @@ func TestDocCommandsInACheckout(t *testing.T) {
 	for _, args := range [][]string{
 		{"doc"}, {"doc", "steal", "x"}, {"doc", "lock"}, {"doc", "lock", "../../x"}, {"doc", "release"}, {"doc", "publish"},
 		{"doc", "sync", "--below"}, {"doc", "resolve", "hold.md"},
+		{"doc", "publish", "-m", "x", "--among", "."}, {"doc", "publish", "-m", "x", "--unique", "id", "--among", "../../x"},
 	} {
 		if code, _, _ := runForTest(t, args...); code != exitUsage {
 			t.Errorf("%v = %d; want 2", args, code)
