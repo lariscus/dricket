@@ -99,6 +99,7 @@ type Store struct {
 	headSHA         string            // private HEAD as this process's write left it; empty = ask git
 	hooksPath       string            // fixed empty hook path for local shared worktrees
 	localAttempt    int
+	checkedOut      bool            // a checkout had the ticket branch at the attempt's refresh
 	localDirty      map[string]bool // user paths dirty at the attempt's refresh
 	gitConfigGlobal string          // empty = ambient user configuration applies
 	gitRunner       gitRunnerFunc
@@ -714,8 +715,9 @@ func (s *Store) ConfigFile(ctx context.Context, name string) ([]byte, error) {
 		return s.showConfig(ctx, "refs/heads/main", name)
 	}
 	// --no-write-fetch-head keeps FETCH_HEAD, which the ticket protocol
-	// reads against, pointing at the ticket branch.
-	_, stderr, err := s.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "origin",
+	// reads against, pointing at the ticket branch. Git's upkeep of the
+	// clone runs with the fetch of the ticket branch.
+	_, stderr, err := s.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "--no-auto-maintenance", "origin",
 		fmt.Sprintf("+refs/heads/main:%s", configRef))
 	if err != nil {
 		if strings.Contains(stderr, "couldn't find remote ref") {

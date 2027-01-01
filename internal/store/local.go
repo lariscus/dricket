@@ -133,6 +133,7 @@ var (
 func (s *Store) captureLocalDirty(ctx context.Context, ref string) (string, error) {
 	s.localDirty = nil
 	checkout, head, checkedOut, err := s.localTicketCheckout(ctx, ref)
+	s.checkedOut = checkedOut
 	if err != nil || !checkedOut {
 		return "", err
 	}

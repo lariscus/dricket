@@ -163,7 +163,13 @@ func (s *Store) Write(ctx context.Context, spec WriteSpec) error {
 			werr.Err = fmt.Errorf("git add: %s", firstLine(stderr))
 			return werr
 		}
-		_, stderr, err := s.git(ctx, "commit", "--quiet", "-m", spec.Message)
+		commitArgs := []string{"commit", "--quiet", "-m", spec.Message}
+		if s.localDir == "" || (s.checkedOut && !spec.PreserveWorktree) {
+			// Git looks after its object store once per write, not twice: the
+			// fetch before or the merge after this commit does it too.
+			commitArgs = append([]string{"-c", "maintenance.auto=false"}, commitArgs...)
+		}
+		_, stderr, err := s.git(ctx, commitArgs...)
 		if err != nil {
 			if strings.Contains(stderr, "nothing to commit") {
 				werr.Outcome = PreconditionFailed
