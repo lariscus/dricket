@@ -100,6 +100,7 @@ func (s *Store) refreshLocal(ctx context.Context) error {
 	if _, _, err := s.git(ctx, "clean", "-fdq"); err != nil {
 		return errorsNew("clean local private worktree", err)
 	}
+	s.headSHA = s.baseSHA
 	return nil
 }
 

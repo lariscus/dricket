@@ -95,6 +95,7 @@ type Store struct {
 	localCommon     string // its common Git directory (shared by all worktrees)
 	headRev         string // immutable read revision for this attempt
 	baseSHA         string // expected old local head for the current attempt
+	headSHA         string // private HEAD as this process's write left it; empty = ask git
 	hooksPath       string // fixed empty hook path for local shared worktrees
 	localAttempt    int
 	localDirty      map[string]bool // user paths dirty at the attempt's refresh
@@ -198,8 +199,12 @@ func (s *Store) RemoteBranch() (string, string) { return s.opts.Remote, s.opts.b
 // IsLocal reports whether writes publish through local ref CAS instead of push.
 func (s *Store) IsLocal() bool { return s.localDir != "" }
 
-// HeadSHA returns the commit at the private working copy's HEAD.
+// HeadSHA returns the commit at the private working copy's HEAD: the commit
+// of the last write, or the base it was checked against.
 func (s *Store) HeadSHA(ctx context.Context) (string, error) {
+	if s.headSHA != "" {
+		return s.headSHA, nil
+	}
 	out, _, err := s.git(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
@@ -381,6 +386,7 @@ func (s *Store) Pin(ctx context.Context) error {
 func (s *Store) refresh(ctx context.Context) error {
 	defer trace.Begin("refresh private copy")()
 	s.writeMode = true
+	s.headSHA = ""
 	if s.localDir != "" {
 		return s.refreshLocal(ctx)
 	}

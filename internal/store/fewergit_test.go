@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,5 +116,37 @@ func TestOpenRepairsThePrivateClone(t *testing.T) {
 	runGit(t, st.Dir(), "remote", "set-url", "origin", bare+"-other")
 	if _, err := open(); err == nil || !strings.Contains(err.Error(), "belongs to remote") {
 		t.Errorf("open of a clone of another remote = %v; want a refusal", err)
+	}
+}
+
+// HeadSHA answers from memory after a write; it must name what git names.
+func TestHeadSHAMatchesGit(t *testing.T) {
+	ctx := context.Background()
+	for name, remote := range map[string]string{"local": initDiscoveryStore(t, "tickets"), "remote": setupBare(t, true)} {
+		t.Run(name, func(t *testing.T) {
+			st := openStore(t, remote, "head", nil)
+			check := func(when string) {
+				t.Helper()
+				got, err := st.HeadSHA(ctx)
+				if want := strings.TrimSpace(runGit(t, st.Dir(), "rev-parse", "HEAD")); err != nil || got != want {
+					t.Errorf("%s: HeadSHA = %q, %v; git says %q", when, got, err, want)
+				}
+			}
+			for _, file := range []string{"tickets/a.txt", "tickets/b.txt"} {
+				if err := st.Write(ctx, writeFileSpec(file, file, nil)); err != nil {
+					t.Fatal(err)
+				}
+				check("after writing " + file)
+			}
+			refuse := func(Head) error { return errors.New("no") }
+			if err := st.Write(ctx, writeFileSpec("tickets/c.txt", "c", refuse)); err == nil {
+				t.Fatal("refused write succeeded")
+			}
+			check("after a refused write")
+			if err := st.Write(ctx, writeFileSpec("tickets/a.txt", "tickets/a.txt", nil)); err == nil {
+				t.Fatal("write without a change succeeded")
+			}
+			check("after a write without a change")
+		})
 	}
 }
