@@ -91,13 +91,13 @@ type gitAtFunc func(context.Context, string, Options, ...string) (string, error)
 type Store struct {
 	opts            Options
 	dir             string
-	localDir        string // non-bare local repository root; empty = push CAS
-	localCommon     string // its common Git directory (shared by all worktrees)
-	headRev         string // immutable read revision for this attempt
-	baseSHA         string // expected old local head for the current attempt
+	localDir        string            // non-bare local repository root; empty = push CAS
+	localCommon     string            // its common Git directory (shared by all worktrees)
+	headRev         string            // immutable read revision for this attempt
+	baseSHA         string            // expected old local head for the current attempt
 	configNext      map[string][]byte // config files read together with the last one asked for
-	headSHA         string // private HEAD as this process's write left it; empty = ask git
-	hooksPath       string // fixed empty hook path for local shared worktrees
+	headSHA         string            // private HEAD as this process's write left it; empty = ask git
+	hooksPath       string            // fixed empty hook path for local shared worktrees
 	localAttempt    int
 	localDirty      map[string]bool // user paths dirty at the attempt's refresh
 	gitConfigGlobal string          // empty = ambient user configuration applies
