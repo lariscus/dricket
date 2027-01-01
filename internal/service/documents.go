@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"strings"
 	"time"
@@ -193,21 +194,32 @@ func (d *Documents) Extend(ctx context.Context, target string, lease time.Durati
 	return d.report(out), err
 }
 
-// Release gives the caller's lock back; one that is gone counts as released.
-func (d *Documents) Release(ctx context.Context, target string) error {
-	_, err := d.Docs.Commit(ctx, "dricket: release lock "+target, false, func(st *store.State) ([]store.Edit, error) {
+// Release gives the caller's locks back in one commit, all or nothing; one
+// that is gone counts as released.
+func (d *Documents) Release(ctx context.Context, targets ...string) error {
+	message := fmt.Sprintf("dricket: release %d locks", len(targets))
+	if len(targets) == 1 {
+		message = "dricket: release lock " + targets[0]
+	}
+	_, err := d.Docs.Commit(ctx, message, false, func(st *store.State) ([]store.Edit, error) {
 		locks, err := d.locks(ctx, st)
 		if err != nil {
 			return nil, err
 		}
-		l, ok := find(locks, target)
-		if !ok {
-			return nil, nil
+		var edits []store.Edit
+		seen := map[string]bool{}
+		for _, target := range targets {
+			l, ok := find(locks, target)
+			if !ok || seen[target] {
+				continue
+			}
+			if l.Owner != d.Owner {
+				return nil, d.held(l)
+			}
+			seen[target] = true
+			edits = append(edits, store.Edit{Path: lock.File(target)})
 		}
-		if l.Owner != d.Owner {
-			return nil, d.held(l)
-		}
-		return []store.Edit{{Path: lock.File(target)}}, nil
+		return edits, nil
 	})
 	return err
 }

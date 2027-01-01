@@ -293,6 +293,36 @@ func TestDocumentsLocks(t *testing.T) {
 	jon.clean()
 }
 
+func TestDocumentsReleaseSeveralLocksAtOnce(t *testing.T) {
+	team := docsTeam(t, "mara", "jon")
+	mara, jon := team[0], team[1]
+	for _, file := range []string{docHold, docOther, "a/seats/x.md"} {
+		mara.must(mara.lock(file, false))
+	}
+	jon.must(jon.lock("a/seats.md", false))
+	tip := func() string {
+		docGit(t, mara.dir, "fetch", "--quiet")
+		return docGit(t, mara.dir, "rev-parse", "origin/main")
+	}
+	release := func(targets ...string) error {
+		return mara.with(func(d *Documents) error { return d.Release(context.Background(), targets...) })
+	}
+	// One of them is Jon's: hers stay too, so she knows what she has.
+	before := tip()
+	mara.refused(release("a/seat-hold", "a/seats"), KindClaimed)
+	if tip() != before || len(mara.sync().Locks) != 4 {
+		t.Fatal("a refused release changed something")
+	}
+	// One that is gone, or named twice, is no obstacle.
+	mara.must(release("a/seat-hold", "a/other", "a/gone", "a/seats/x", "a/other"))
+	if tip(); docGit(t, mara.dir, "rev-list", "--count", before+"..origin/main") != "1" {
+		t.Fatal("several locks took several commits")
+	}
+	if st := mara.sync(); len(st.Locks) != 1 || st.Locks[0].Path != "a/seats" {
+		t.Fatalf("left over: %+v", st.Locks)
+	}
+}
+
 func TestDocumentsMoveAFolderWithALockInIt(t *testing.T) {
 	team := docsTeam(t, "mara", "jon")
 	mara, jon := team[0], team[1]
