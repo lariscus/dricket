@@ -330,7 +330,7 @@ func openLocalWriter(t *testing.T, dir, dataDir string) *Store {
 	return openStore(t, dir, "local-heal", func(o *Options) { o.DataDir = dataDir })
 }
 
-// R-32: a private worktree folder deleted on disk while the source repo still
+// R-37: a private worktree folder deleted on disk while the source repo still
 // registers it must not block writes; the stale registration is cleared.
 func TestLocalWriteHealsStaleWorktreeRegistration(t *testing.T) {
 	ctx := context.Background()
@@ -361,7 +361,7 @@ func TestLocalWriteHealsStaleWorktreeRegistration(t *testing.T) {
 	}
 }
 
-// R-32: a deliberately locked registration is not cleared, and the error
+// R-37: a deliberately locked registration is not cleared, and the error
 // carries git's own message instead of a bare exit status.
 func TestLocalWriteKeepsLockedWorktreeAndReportsGit(t *testing.T) {
 	ctx := context.Background()
