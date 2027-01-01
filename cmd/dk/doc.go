@@ -23,7 +23,7 @@ branch are used, no ticket store is needed.
 
   doc lock <file>      take the lock, or extend your own (--below, --for)
   doc extend <file>    move the end of a lock you still hold (--for)
-  doc release <file>   give the lock back
+  doc release <files>  give locks back, several as one commit
   doc publish [paths]  publish your changes there as one commit (-m, --unique)
   doc sync             bring in what others published, report changes and locks
   doc resolve <file>   your text stands against the version you saw (--published)`
@@ -72,6 +72,10 @@ func runDoc(e *env, args []string) (any, *cliError) {
 		if len(rest) != 0 {
 			return nil, usageError("doc sync: no paths expected")
 		}
+	case "release":
+		if len(rest) == 0 {
+			return nil, usageError("doc release: expected at least one file")
+		}
 	default:
 		if len(rest) != 1 {
 			return nil, usageError("doc %s: expected one file", action)
@@ -115,14 +119,19 @@ func runDoc(e *env, args []string) (any, *cliError) {
 		}
 		return l, nil
 	case "release":
-		target := lockTarget(rest[0], files[0])
-		if err := d.Release(ctx, target); err != nil {
+		targets := make([]string, len(files))
+		for i, file := range files {
+			targets[i] = lockTarget(rest[i], file)
+		}
+		if err := d.Release(ctx, targets...); err != nil {
 			return nil, wrapErr(err)
 		}
 		if !e.json {
-			e.outf("%s released\n", target)
+			for _, target := range targets {
+				e.outf("%s released\n", target)
+			}
 		}
-		return map[string]any{"path": target}, nil
+		return map[string]any{"path": targets[0], "paths": targets}, nil
 	case "publish":
 		res, err := d.Publish(ctx, stringFlag(fs, "m"), stringFlag(fs, "unique"), files)
 		if err != nil {

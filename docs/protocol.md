@@ -559,12 +559,14 @@ anybody may take it over, and the next `doc lock` of anybody removes it.
 |---|---|
 | `doc lock <file> [--below] [--for 1h]` | 11 somebody holds it, one above it, or with `--below` one under it |
 | `doc extend <file> [--for 1h]` | 13 it was taken over or is gone |
-| `doc release <file>` | 11 it is somebody else's |
+| `doc release <file>...` | 11 one of them is somebody else's; then none is released |
 | `doc publish [paths] -m "..." [--unique <field>]` | 11 a file is locked by somebody else, 12 a file changed on both sides, a `<field>` value is taken, or own commits are not pushed |
 | `doc sync` | none: conflicts are data |
 | `doc resolve <file> --published <id>` | 12 it changed again since |
 
-A lock lasts up to 72 hours. `lock` on one's own lock extends it.
+A lock lasts up to 72 hours. `lock` on one's own lock extends it. Several locks
+given to one `release` go in one commit; its JSON names them in `paths`, and
+the first one in `path`.
 
 `sync` and `publish` report, with `--json`, `commit` (published head),
 `current` (the checkout has it), `reason`, `changed`, `conflicts` (`path`,

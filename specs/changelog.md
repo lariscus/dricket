@@ -60,8 +60,19 @@ top-level CHANGELOG.md and are written at release time from this file.
   `dk init` no longer writes `[transitions.agent]` — handed over 2026-11-05
 - Documents and their locks (R-32, owner request): `dk doc lock, extend,
   release, publish, sync, resolve`; ADR-0015 — handed over 2026-12-31
+- Several document locks given back at once (R-37, owner request): `dk doc
+  release <file>...` — handed over 2027-01-01
 
 ## Shipped
+
+### R-37 Several document locks given back in one commit (2027-01-01)
+
+`dk doc release` takes several files. They are one commit, so closing a program
+with many locks costs as much as with one. All or nothing: when one of them is
+somebody else's, none is released (11). One that is gone is no obstacle. The
+JSON result also has `paths`; `path` is the first one, as before.
+Tests: several at once are one commit, a refused one leaves all; the command
+line.
 
 ### R-32 Documents in an ordinary checkout, and their locks (2026-12-31)
 
