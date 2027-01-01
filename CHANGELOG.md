@@ -6,6 +6,23 @@ and the project follows [Semantic Versioning](https://semver.org/). Versions
 below 1.0.0 may change the on-disk format and the CLI; such changes are always
 listed here.
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- `dk doc`: publish and lock the documents of an ordinary Git checkout.
+  `lock`, `extend` and `release` keep one editor at a time, `publish` takes
+  all changes or none and never overwrites somebody else's text, `sync` and
+  `resolve` handle conflicts. `release` takes several files in one commit.
+  The format is in docs/protocol.md, the decision in ADR-0015.
+
+### Changed
+- Fewer git processes per command, with the same output, exit codes and
+  commits: on a local store a claim starts 15 instead of 19, `new` 16 instead
+  of 21, `sync` 5 instead of 11, `commit` 25 instead of 36.
+
+### Fixed
+- A private worktree whose registration in git is stale heals itself.
+
 ## [0.6.3] - 2026-11-11
 
 ### Changed
